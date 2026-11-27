@@ -245,6 +245,10 @@ class Relay:
                     sid = m.group(1).decode()
                 elif a == b"--resume" and i + 1 < len(argv) and re.match(rb"^[0-9a-f-]{36}$", argv[i + 1]):
                     sid = argv[i + 1].decode()
+            if sid is None:
+                # A session opened fresh from the editor carries no --resume: its transcript is the newest one of the project
+                # written in the last 30 minutes (2026-11-27, a session in cmus-platform that the relay could not name).
+                sid = self.sesion_mas_nueva(desde=time.time() - 30 * 60)
             return {"origen": "editor", "pid": int(proc.name), "carpeta": carpeta, "sesion": sid}
         return None
 
@@ -496,6 +500,12 @@ class Relay:
         self.anotar(f"the working account is BLOCKED ({motivo})")
         destino = next((p for p in perfiles_orden if p in usos and usos[p]["bloqueada"] is False
                          and perfiles[p] != carpeta_actual), None)
+        if not destino and muerta_por_limite and u_actual["bloqueada"] is False:
+            # No other account has headroom, but the one that stopped is free again: it resumes its own session
+            # (2026-11-27: every other profile was blocked or without credential, and nobody was awake to say "continue").
+            destino = perfil_actual if perfil_actual in perfiles else None
+            if destino:
+                self.anotar(f"no other account has headroom; {destino} is free again and resumes its own session")
         if not destino:
             reinicios = [u["reinicio"] for u in usos.values() if u.get("reinicio")]
             proximo = min(reinicios) if reinicios else None

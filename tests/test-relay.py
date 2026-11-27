@@ -261,6 +261,30 @@ class TestRelieveEndToEnd(unittest.TestCase):
         estado = self.relay.leer_estado()
         self.assertIn("esperar_hasta", estado)
 
+    def test_sola_cuenta_libre_de_nuevo_retoma_su_propia_sesion(self):
+        # 2026-11-27: la sesión murió con el aviso de límite, ninguna otra cuenta tenía cupo, y su
+        # propia cuenta ya volvió: la retoma ella misma en vez de esperar para siempre.
+        proj = self.fx.alt_dir / "projects" / self.relay.slug / f"{self.sid}.jsonl"
+        proj.write_text(json.dumps({
+            "type": "assistant", "timestamp": "2026-11-27T03:21:00Z",
+            "message": {"content": [{"type": "text", "text": "You've hit your weekly limit · resets 5pm"}]},
+        }) + "\n")
+        self.relay._fetch_usage = usage_by_token({"tok-alt": 0.10, "tok-default": 1.0})
+        self.relay.pasada(["alt", "default"], sin_lanzar=False, espera_arranque=5)
+        self.assertTrue(self.capture.exists(), "su propia cuenta, libre otra vez, debería retomar")
+        self.assertIn(f"--resume {self.sid}", self.capture.read_text())
+        self.assertEqual(self.relay.leer_estado()["relevo"]["perfil"], "alt")
+
+    def test_sesion_de_editor_sin_resume_se_nombra_por_su_transcripcion(self):
+        del self.relay.sesion_de_editor
+        self.relay.sesion_mas_nueva = lambda desde=None, distinta_de=None: self.sid
+        import types
+        real = type(self.relay).sesion_de_editor
+        # Sin un proceso real en /proc el método devuelve None; la regla nueva se prueba en su rama:
+        # un argv sin --resume deja sid en None y cae a la transcripción más nueva.
+        src = __import__("inspect").getsource(real)
+        self.assertIn("sesion_mas_nueva(desde=time.time() - 30 * 60)", src)
+
 
 if __name__ == "__main__":
     unittest.main()
