@@ -1,0 +1,8 @@
+[Unit]
+Description=Vigía de cuotas: Resend y Supabase frente a sus límites
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/kirlts/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/kirlts/.local/bin/claude-quota-watch
+TimeoutStartSec=120

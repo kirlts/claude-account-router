@@ -233,6 +233,28 @@ touch ~/.config/claude-account-router/no-unit
 
 `./tests/test-kill-guard.sh` checks it with stand-in processes and a stand-in manager (`CAR_GUARD_MANAGER_PID`), never with a signal to a real desktop process, and includes a sabotage case: with the guard off, the same scenario kills the stand-in.
 
+## Quota watch
+
+`claude-quota-watch` runs from a systemd user timer every 5 minutes (`~/.config/systemd/user/claude-quota-watch.timer`, copies in `examples/`). It writes `~/.cache/okos/cuotas/estado.json` atomically, with the percentage of each resource and the time of the reading.
+
+| Resource | What is measured | Limit |
+|---|---|---|
+| `resend_mes` | Sends since the first of the month (UTC), counted from `GET /emails` with `~/.claude/resend-ro-token`, paginated. Pro plan; each 1,000 over the limit costs money | 50,000 |
+| `resend_ritmo` | Peak sends per second over the last 5 minutes; alert when two consecutive seconds exceed 7 (API limit 10 per second). The hook only informs, never refuses | 7/s |
+| `supabase_prod_conexiones`, `supabase_dev_conexiones` | Client connections in `pg_stat_activity` over `max_connections`, through the management API (`~/.claude/watchdog-supabase-token`) | `max_connections` of each database (90 and 60) |
+
+Also recorded, with no percentage: Resend sends of the day (Pro has no daily cap), API requests in the last 24 hours, database size in bytes and service health. The Pro plan sets no cap on requests, and the token cannot read disk or CPU (403 on `config/disk/util`, 404 on `infra-monitoring`).
+
+**Thresholds 50, 80 and 95 %.** Each is notified once per window when crossed upward: a desktop notice (`notify-send`) and, only while Resend is under 80 %, a mail to the address in `~/.config/okos/cuotas-correo.txt` (one line; without the file no mail goes out). The day and the month are their own windows. Connections have no window: they re-arm after falling 5 points under the notified threshold. A reading that fails leaves the previous state in place and records the error.
+
+**Sessions.** Every prompt carries a line with the resources at or over 50 %, from the same hook that injects the measured durations. From 80 %, `claude-account-hooks run` refuses, before running, the Bash commands that match `~/.config/claude-account-router/cuotas-correo-patrones.txt` (one regular expression per line; defaults in `lib/quota.py`) unless the command only reads (`cat`, `grep`, `ls`...). The message names the resource and the threshold. The state carries `captura_pruebas: true` for the capture mode of test spaces.
+
+**Fails open.** No state, a state older than 20 minutes, an unreadable file or any error in the hook means nothing is refused.
+
+**Switch off.** `touch ~/.config/claude-account-router/no-cuotas` stops the watch and the hook. `rm` the file to resume. `systemctl --user disable --now claude-quota-watch.timer` removes the timer.
+
+**Simulate.** `CUOTAS_SIMULADO=<json>` replaces the measurement; the file maps a resource to a percentage or to `{"usado": 85, "limite": 100}`. In simulation notices go to `notificaciones-simuladas.log` in the state directory, unless `CUOTAS_NOTIFY_CMD` or `CUOTAS_MAIL_CMD` inject a fake destination (called with the title and the text appended). `CUOTAS_DIR` moves the state directory. `./tests/test-quota.sh` covers 50, 80, 95, descent, false positives and the fail-open cases without a real measurement or send.
+
 ## Known limits
 
 **A session unit covers launches through the router only.** `claude` typed in a terminal does not go through `claudeProcessWrapper`, and a terminal launch through the router runs directly, because a service cannot own the terminal.
@@ -263,6 +285,7 @@ new path, because the marker lives inside the folder that changed name.
 ./tests/test-session-unit.sh
 ./tests/test-desktop-guard.sh
 ./tests/test-kill-guard.sh
+./tests/test-quota.sh
 ```
 
 `test-session-unit.sh` needs a systemd user manager and reports itself skipped without one. It kills a stand-in session with SIGKILL and counts what is left, including a process that ignores SIGTERM.

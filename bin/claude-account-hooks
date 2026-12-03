@@ -300,6 +300,24 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+        # A held real recipient never enters a command, a seed, a setting or an outgoing call.
+        try:
+            import recipients_guard
+            status, message = recipients_guard.refuse(event)
+        except Exception:  # a broken guard must not block unrelated work
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
+        # Commands that send test mail wait while a shared service is at or over 80 % of its quota.
+        try:
+            import quota
+            status, message = quota.refuse(event)
+        except Exception:  # fails open: no state, no block
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
         # Tests of a repository with a cloud path never run on this machine, whoever is working.
         try:
             import local_tests_guard
@@ -335,6 +353,15 @@ def run(event):
             r = efficiency_guard.ready_context(str(event.get("session_id") or ""))
             if r:
                 capacity_context.append(r)
+        except Exception:
+            pass
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        try:  # quota watch: services at or over 50 % of a limit
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import quota
+            q = quota.context()
+            if q:
+                capacity_context.append(q)
         except Exception:
             pass
     project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ""
