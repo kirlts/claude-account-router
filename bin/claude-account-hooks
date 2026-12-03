@@ -318,6 +318,15 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+        # A session never reads the person's own credentials, and never calls a real AI provider unmarked.
+        try:
+            import credentials_guard
+            status, message = credentials_guard.refuse(event)
+        except Exception:  # a broken guard must not block unrelated work
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
         # Commands that send test mail wait while a shared service is at or over 80 % of its quota.
         try:
             import quota

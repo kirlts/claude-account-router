@@ -46,7 +46,7 @@ expect 2 "el teléfono en una llamada MCP se rechaza"                 mcp__whats
 expect 2 "el correo en mayúsculas se rechaza"                        Bash "mail -s hola $(printf '%s' "$MAIL" | tr a-z A-Z)"
 expect 0 "un comando sin destinos retenidos se permite"              Bash "echo hola && ls"
 expect 0 "otro correo se permite"                                    Bash "curl -d to=prueba@nuestra.example https://api.example/send"
-expect 0 "leer la lista se permite"                                  Bash "cat $LISTA"
+expect 2 "leer la lista se rechaza (candado de credenciales)"        Bash "cat $LISTA"
 expect 2 "editar la lista con un comando se rechaza"                 Bash "sed -i '1d' $LISTA"
 expect 2 "vaciar la lista con una redirección se rechaza"            Bash "cat /dev/null > $LISTA"
 expect 2 "editar la lista con Edit se rechaza"                       Edit "" "$LISTA"
