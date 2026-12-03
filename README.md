@@ -253,6 +253,13 @@ Also recorded, with no percentage: Resend sends of the day (Pro has no daily cap
 
 **Provider send lock.** `claude-account-hooks run` refuses, whatever the quota, a Bash command that POSTs to `api.resend.com/emails` or `/emails/batch`: curl with a body or `-X POST`, python or node calls, and a script file the command runs. A GET stays allowed. Inbound email is tested with `scripts/simulate-inbound-email.mjs` of the platform repository, which never names the provider's API. The one exception is the end-to-end test: `RESEND_E2E_SEND=1` in front of the command, honored once per session (`~/.cache/okos/resend-e2e/<session>`). `RESEND_POST_GUARD=0` in the hook's environment switches the lock off. Covered by the "Candado de POST a Resend" section of `./tests/test-quota.sh`.
 
+**Credentials and real AI calls lock.** `lib/credentials_guard.py`, run by `claude-account-hooks run` on every PreToolUse. Two rules, each judged from the command text (quotes and backslashes folded away) and from the text of the scripts the command runs (an interpreter's file argument, a sourced file or a path used as the command; a file given to `cat` or `grep` is data and is not read):
+
+- **Personal credentials, no exception.** Refused: `~/.supabase`, `~/.config/gh`, the held-recipients list, `~/.ssh` and key names (`id_rsa`, `id_ed25519`...), browser profiles (`~/.config/google-chrome`, `chromium`, `BraveSoftware`, `~/.mozilla`, snap and flatpak copies; `Login Data`, `cookies.sqlite`, `logins.json`, `key4.db`), `gh auth token` and `gh auth status --show-token`, and a glob that reaches those directories. The Read, Grep, Glob and LS tools are judged by their path. The tokens in `~/.claude/` (`watchdog-supabase-token`, `vercel-project-token`, `openai-okos-token`...) stay allowed, and so do `api.supabase.com`, `git` and the hostnames `*.supabase.co`.
+- **Real AI calls.** Refused: a command or script that names `api.openai.com`, `api.anthropic.com`, `/functions/v1/model-provider-bridge` or `supabase functions invoke model-provider-bridge`, unless the segment only searches or prints (`grep`, `rg`, `cat`, `echo`, `git`...). The marker `AI_REAL_CALL=1` in front of the command allows one call per session (`~/.cache/okos/ai-real-call/<session>`, `AI_CALL_GUARD_DIR` moves it); the second marked command is refused. The marker never lifts the credentials rule.
+
+`CREDENTIALS_GUARD=0` and `AI_CALL_GUARD=0` in the hook's environment switch each rule off. Covered by `./tests/test-credentials-guard.sh`, which includes a sabotage case (with the patterns removed, the same commands pass). Limits: a command that builds the path from pieces at run time (`$(echo ...)`) or a script that a script runs is not seen.
+
 **Switch off.** `touch ~/.config/claude-account-router/no-cuotas` stops the watch and the hook. `rm` the file to resume. `systemctl --user disable --now claude-quota-watch.timer` removes the timer.
 
 **Simulate.** `CUOTAS_SIMULADO=<json>` replaces the measurement; the file maps a resource to a percentage or to `{"usado": 85, "limite": 100}`. In simulation notices go to `notificaciones-simuladas.log` in the state directory, unless `CUOTAS_NOTIFY_CMD` or `CUOTAS_MAIL_CMD` inject a fake destination (called with the title and the text appended). `CUOTAS_DIR` moves the state directory. `./tests/test-quota.sh` covers 50, 80, 95, descent, false positives and the fail-open cases without a real measurement or send.
@@ -288,6 +295,7 @@ new path, because the marker lives inside the folder that changed name.
 ./tests/test-desktop-guard.sh
 ./tests/test-kill-guard.sh
 ./tests/test-quota.sh
+./tests/test-credentials-guard.sh
 ```
 
 `test-session-unit.sh` needs a systemd user manager and reports itself skipped without one. It kills a stand-in session with SIGKILL and counts what is left, including a process that ignores SIGTERM.
