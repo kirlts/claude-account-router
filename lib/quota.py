@@ -19,6 +19,7 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 HOME = os.path.expanduser("~")
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "claude-account-router")
@@ -35,6 +36,7 @@ LABELS = {
 }
 # window kind per resource: the day and the month reset on their own; connections are continuous.
 WINDOW = {"resend_mes": "mes"}
+MAIL_TZ = "America/Santiago"  # a mail day is a calendar day in Santiago
 LIMITS = {"resend_mes": RESEND_MONTH, "supabase_prod_conexiones": 90, "supabase_dev_conexiones": 60}
 
 DEFAULT_PATTERNS = r"""# Commands that send mail, one regular expression per line (case-insensitive, matched on the
@@ -237,8 +239,10 @@ def collect(now):
 def transitions(resources, windows, memory):
     """Thresholds crossed upward and not yet notified in their window. Updates memory.
 
-    Memory per resource: {"ventana", "nivel"}. A new window starts at 0. A continuous resource
-    (connections) re-arms when it falls 5 points under the threshold it had notified."""
+    Memory per resource: {"ventana", "nivel", "correo"}. A new window starts at 0. A continuous resource
+    (connections) re-arms when it falls 5 points under the threshold it had notified. "correo"
+    maps a threshold to the Santiago day of the last mail sent for it; it survives re-arming and
+    windows, and a memory without it (older state) means no mail sent."""
     crossed = []
     for key, r in resources.items():
         win = windows.get(key, "continuo")
@@ -250,7 +254,7 @@ def transitions(resources, windows, memory):
         if now_level > prev:
             crossed.append((key, now_level))
             prev = now_level
-        memory[key] = {"ventana": win, "nivel": prev}
+        memory[key] = {"ventana": win, "nivel": prev, "correo": _mail_days(m)}
     return crossed
 
 
@@ -314,17 +318,40 @@ def _n(x):
     return str(int(x)) if float(x).is_integer() else str(x)
 
 
-def notify(crossed, resources):
-    """One desktop notice per crossing; mail only while Resend is under 80 % (mail spends quota)."""
+def mail_day(now):
+    return datetime.fromtimestamp(now, ZoneInfo(MAIL_TZ)).strftime("%Y-%m-%d")
+
+
+def _mail_days(m):
+    """The {threshold: day} map of a resource memory; tolerates a missing or malformed field."""
+    raw = m.get("correo")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
+
+
+def notify(crossed, resources, memory=None, now=None):
+    """One desktop notice per crossing. Mail only while Resend is under 80 % (mail spends quota),
+    and once per (resource, threshold) per Santiago
+    day: the day of the last mail is kept in memory, so a metric that oscillates around a
+    threshold does not mail again the same day. A higher threshold has its own mail."""
+    memory = {} if memory is None else memory
+    today = mail_day(now_ts() if now is None else now)
     resend_pct = resources["resend_mes"]["pct"] if "resend_mes" in resources else 0
     log = []
     for key, lvl in crossed:
         text = message(key, resources[key], lvl)
         notify_desktop("Cuota de servicio al %d %%" % lvl, text, lvl >= 95)
-        if resend_pct < 80:
-            log.append((key, lvl, "correo " + send_mail("Cuota de servicio al %d %%" % lvl, text)))
-        else:
+        days = memory.setdefault(key, {}).setdefault("correo", {})
+        if resend_pct >= 80:
             log.append((key, lvl, "sin correo (Resend sobre 80 %)"))
+        elif days.get(str(lvl)) == today:
+            log.append((key, lvl, "sin correo (ya enviado hoy)"))
+        else:
+            sent = send_mail("Cuota de servicio al %d %%: %s" % (lvl, LABELS[key]), text)
+            if sent in ("enviado", "inyectado", "simulado"):
+                days[str(lvl)] = today  # MARK:last-mail-day
+            log.append((key, lvl, "correo " + sent))
     return log
 
 
@@ -379,7 +406,7 @@ def run_once():
     crossed = transitions(resources, windows, memory)
     state = build_state(resources, info, errors, now, rate)
     atomic_write(p["estado"], state)  # the state first: a failed notification must not hide it
-    state["_avisos"] = notify(crossed, resources) if crossed else []
+    state["_avisos"] = notify(crossed, resources, memory, now) if crossed else []
     state["_avisos"] += rate_notice(state.get("ritmo"), memory, now)
     atomic_write(p["avisos"], memory)
     return state

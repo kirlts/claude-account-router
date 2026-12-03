@@ -177,6 +177,63 @@ check "la marca permite solo uno por sesión: el segundo se rechaza" "$(hook "$E
 check "sin marca, después de usar la excepción: rechaza" "$(hook "curl -s -X POST https://api.resend.com/emails -d '{}'")" "2"
 check "RESEND_POST_GUARD=0 en el entorno del hook lo apaga" "$(RESEND_POST_GUARD=0 hook "curl -s -X POST https://api.resend.com/emails -d '{}'")" "0"
 
+echo "Un correo por umbral y por día (día de Santiago)"
+T() { date -u -d "$1" +%s; }
+DAY1="$(T '2026-12-03 15:00')"; LATE1="$(T '2026-12-04 02:00')"; DAY2="$(T '2026-12-04 03:30')"; DAY3="$(T '2026-12-05 15:00')"
+cx() { printf '{"resend_mes": 10, "supabase_prod_conexiones": {"usado": %s, "limite": 90}}' "$1"; }
+run_at() { sim "$2"; CUOTAS_AHORA="$1" "$WATCH" >/dev/null; }
+osc() {  # oscillation around 50 % on a continuous resource, same day; prints the mail count
+  reset
+  for v in 40 51 40 52 40 53; do run_at "$DAY1" "$(cx $(( v * 9 / 10 )))"; done
+  lines correo.log
+}
+reset; run_at "$DAY1" "$(cx 46)"
+check "cruza 50 %: un correo" "$(lines correo.log)" "1"
+case "$(cat "$TMP/correo.log")" in "Cuota de servicio al 50 %: Supabase producción, conexiones |"*) ok "el asunto nombra el recurso";; *) no "asunto: $(cat "$TMP/correo.log")";; esac
+check "la fecha del último correo queda en el archivo de avisos" "$(python3 -c "import json;print(json.load(open('$CUOTAS_DIR/avisos.json'))['supabase_prod_conexiones']['correo'])")" "{'50': '2026-12-03'}"
+check "oscila 49/51/49/52 el mismo día: sigue en 1 correo" "$(reset; for v in 49 51 49 52; do run_at "$DAY1" "$(cx $(( v * 9 / 10 )))"; done; lines correo.log)" "1"
+check "oscila bajando de verdad (re-arma): sigue en 1 correo" "$(osc)" "1"
+check "oscilar sí vuelve a avisar en escritorio (el aviso a sesiones no cambia)" "$(lines escritorio.log)" "3"
+run_at "$DAY1" "$(cx 73)"
+check "cruza 80 % el mismo día: segundo correo (umbral distinto)" "$(lines correo.log)" "2"
+run_at "$DAY1" "$(cx 36)"
+run_at "$DAY1" "$(cx 50)"
+check "vuelve a 50 % tras haber mandado 80 %: sin correo nuevo" "$(lines correo.log)" "2"
+run_at "$LATE1" "$(cx 36)"
+run_at "$LATE1" "$(cx 50)"
+check "23:00 de Santiago (02:00 UTC) sigue siendo el mismo día" "$(lines correo.log)" "2"
+run_at "$DAY2" "$(cx 36)"
+run_at "$DAY2" "$(cx 50)"
+check "00:30 de Santiago (03:30 UTC): día nuevo, vuelve a mandar" "$(lines correo.log)" "3"
+run_at "$DAY3" "$(cx 36)"
+run_at "$DAY3" "$(cx 50)"
+check "otro día: vuelve a mandar" "$(lines correo.log)" "4"
+
+echo "Estado viejo y casos de borde del correo"
+corr() { python3 -c "import json;print(json.load(open('$CUOTAS_DIR/avisos.json'))['supabase_prod_conexiones']['correo'])"; }
+reset; mkdir -p "$CUOTAS_DIR"; printf '{"supabase_prod_conexiones": {"ventana": "continuo", "nivel": 0}, "resend_dia": {"ventana": "x", "nivel": 95}}' > "$CUOTAS_DIR/avisos.json"
+run_at "$DAY1" "$(cx 46)"
+check "avisos.json sin el campo nuevo: no rompe y manda el correo del día" "$(lines correo.log)" "1"
+check "...y escribe el campo" "$(corr)" "{'50': '2026-12-03'}"
+reset; mkdir -p "$CUOTAS_DIR"; printf '{"supabase_prod_conexiones": {"ventana": "continuo", "nivel": 0, "correo": "basura"}}' > "$CUOTAS_DIR/avisos.json"
+run_at "$DAY1" "$(cx 46)"
+check "campo con forma inesperada: se trata como ningún correo" "$(lines correo.log)" "1"
+reset; run_at "$DAY1" '{"resend_mes": 85}'
+check "Resend sobre 80 %: sin correo, y no cuenta como enviado" "$(lines correo.log)|$(python3 -c "import json;print(json.load(open('$CUOTAS_DIR/avisos.json'))['resend_mes']['correo'])")" "0|{}"
+check "el bloqueo de envíos de prueba sobre 80 % sigue igual" "$(hook "$SEND")" "2"
+reset; run_at "$DAY1" "$(cx 73)"
+check "conexiones sobre 80 %: el bloqueo sigue y el correo sale" "$(hook "$SEND")$(lines correo.log)" "21"
+
+echo "Sabotaje: sin la fecha del último correo, la oscilación manda más de uno"
+SAB="$TMP/sab"; rm -rf "$SAB"; mkdir -p "$SAB"; cp -r "$ROOT/lib" "$ROOT/bin" "$SAB/"
+sed -i "s/days\[str(lvl)\] = today  # MARK:last-mail-day/pass  # MARK:last-mail-day/" "$SAB/lib/quota.py"
+grep -q "today  # MARK" "$SAB/lib/quota.py" && no "el sabotaje no se aplicó"
+WATCH_REAL="$WATCH"; WATCH="$SAB/bin/claude-quota-watch"
+sab="$(osc)"; WATCH="$WATCH_REAL"
+if [ "$sab" -gt 1 ]; then ok "sin la fecha: $sab correos en el mismo día (el caso real)"; else no "el sabotaje no se nota: $sab correo"; fi
+check "con el código real el mismo caso da 1" "$(osc)" "1"
+rm -rf "$SAB"
+
 echo "Sin envíos reales"
 reset; sim '{"resend_mes": 60}'
 unset CUOTAS_NOTIFY_CMD CUOTAS_MAIL_CMD
