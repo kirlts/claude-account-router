@@ -251,6 +251,8 @@ Also recorded, with no percentage: Resend sends of the day (Pro has no daily cap
 
 **Fails open.** No state, a state older than 20 minutes, an unreadable file or any error in the hook means nothing is refused.
 
+**Provider send lock.** `claude-account-hooks run` refuses, whatever the quota, a Bash command that POSTs to `api.resend.com/emails` or `/emails/batch`: curl with a body or `-X POST`, python or node calls, and a script file the command runs. A GET stays allowed. Inbound email is tested with `scripts/simulate-inbound-email.mjs` of the platform repository, which never names the provider's API. The one exception is the end-to-end test: `RESEND_E2E_SEND=1` in front of the command, honored once per session (`~/.cache/okos/resend-e2e/<session>`). `RESEND_POST_GUARD=0` in the hook's environment switches the lock off. Covered by the "Candado de POST a Resend" section of `./tests/test-quota.sh`.
+
 **Switch off.** `touch ~/.config/claude-account-router/no-cuotas` stops the watch and the hook. `rm` the file to resume. `systemctl --user disable --now claude-quota-watch.timer` removes the timer.
 
 **Simulate.** `CUOTAS_SIMULADO=<json>` replaces the measurement; the file maps a resource to a percentage or to `{"usado": 85, "limite": 100}`. In simulation notices go to `notificaciones-simuladas.log` in the state directory, unless `CUOTAS_NOTIFY_CMD` or `CUOTAS_MAIL_CMD` inject a fake destination (called with the title and the text appended). `CUOTAS_DIR` moves the state directory. `./tests/test-quota.sh` covers 50, 80, 95, descent, false positives and the fail-open cases without a real measurement or send.

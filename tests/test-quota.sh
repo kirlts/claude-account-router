@@ -143,6 +143,40 @@ printf '# propio\nmi-envio-raro\n' > "$TMP/patrones.txt"
 check "con archivo propio, el patrón nuevo rechaza" "$(CUOTAS_PATRONES="$TMP/patrones.txt" hook "bash mi-envio-raro.sh")" "2"
 check "con archivo propio, el de fábrica ya no" "$(CUOTAS_PATRONES="$TMP/patrones.txt" hook "$SEND")" "0"
 
+echo "Candado de POST a Resend (no depende de la cuota)"
+export RESEND_GUARD_DIR="$TMP/e2e"
+reset; rm -rf "$RESEND_GUARD_DIR"
+cat > "$TMP/envio.py" <<'X'
+import urllib.request, json
+req = urllib.request.Request("https://api.resend.com/emails", data=json.dumps({"to": "a@b.test"}).encode(), method="POST")
+urllib.request.urlopen(req)
+X
+cat > "$TMP/envio.mjs" <<'X'
+await fetch('https://api.resend.com/emails/batch', { method: 'POST', body: '[]' });
+X
+cat > "$TMP/lee.py" <<'X'
+import urllib.request
+urllib.request.urlopen("https://api.resend.com/emails?limit=2")
+X
+check "sin cuota: rechaza curl POST a /emails" "$(hook "curl -s -X POST https://api.resend.com/emails -H 'Authorization: Bearer k' -d '{}'")" "2"
+check "rechaza curl con -d sin -X" "$(hook "curl -s https://api.resend.com/emails -d '{}'")" "2"
+check "rechaza curl POST a /emails/batch" "$(hook "curl -s --request POST https://api.resend.com/emails/batch --data @lote.json")" "2"
+check "rechaza python con api.resend.com/emails" "$(hook "python3 -c \"import requests; requests.post('https://api.resend.com/emails', json={})\"")" "2"
+check "rechaza node con api.resend.com/emails" "$(hook "node -e \"fetch('https://api.resend.com/emails', {method: 'POST', body: '{}'})\"")" "2"
+check "rechaza un guion que envía por dentro" "$(hook "python3 -I $TMP/envio.py")" "2"
+check "rechaza un guion de node con /emails/batch" "$(hook "node $TMP/envio.mjs")" "2"
+check "permite GET con curl" "$(hook "curl -s -H 'Authorization: Bearer k' https://api.resend.com/emails?limit=2")" "0"
+check "permite curl -G con -d (es GET)" "$(hook "curl -s -G https://api.resend.com/emails -d limit=2")" "0"
+check "permite GET leído por python con data=" "$(hook "curl -s https://api.resend.com/emails?limit=2 | python3 -c 'import json,sys; data=json.load(sys.stdin); print(len(data))'")" "0"
+check "permite un guion que solo lee" "$(hook "python3 -I $TMP/lee.py")" "0"
+check "permite la herramienta de simulación" "$(hook "node scripts/simulate-inbound-email.mjs --from 'H <h@example.test>' --to c@inbox.example.test --subject S --body B")" "0"
+check "permite la herramienta con --dry-run" "$(hook "node scripts/simulate-inbound-email.mjs --dry-run --from h@example.test --to c@inbox.example.test --subject S")" "0"
+E2E="RESEND_E2E_SEND=1 curl -s -X POST https://api.resend.com/emails -d '{}'"
+check "la marca de punta a punta permite el primer envío" "$(hook "$E2E")" "0"
+check "la marca permite solo uno por sesión: el segundo se rechaza" "$(hook "$E2E")" "2"
+check "sin marca, después de usar la excepción: rechaza" "$(hook "curl -s -X POST https://api.resend.com/emails -d '{}'")" "2"
+check "RESEND_POST_GUARD=0 en el entorno del hook lo apaga" "$(RESEND_POST_GUARD=0 hook "curl -s -X POST https://api.resend.com/emails -d '{}'")" "0"
+
 echo "Sin envíos reales"
 reset; sim '{"resend_mes": 60}'
 unset CUOTAS_NOTIFY_CMD CUOTAS_MAIL_CMD
