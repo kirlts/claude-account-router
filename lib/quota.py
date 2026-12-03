@@ -36,6 +36,9 @@ LABELS = {
 }
 # window kind per resource: the day and the month reset on their own; connections are continuous.
 WINDOW = {"resend_mes": "mes"}
+# Lowest threshold that sends mail, per resource (0 = every threshold). Supabase connections
+# oscillate around 50 % in normal use: from 50 % they only raise the desktop notice.
+MAIL_MIN_LEVEL = {"supabase_prod_conexiones": 80, "supabase_dev_conexiones": 80}
 MAIL_TZ = "America/Santiago"  # a mail day is a calendar day in Santiago
 LIMITS = {"resend_mes": RESEND_MONTH, "supabase_prod_conexiones": 90, "supabase_dev_conexiones": 60}
 
@@ -331,7 +334,8 @@ def _mail_days(m):
 
 
 def notify(crossed, resources, memory=None, now=None):
-    """One desktop notice per crossing. Mail only while Resend is under 80 % (mail spends quota),
+    """One desktop notice per crossing. Mail only from MAIL_MIN_LEVEL of the resource, and only while
+    Resend is under 80 % (mail spends quota),
     and once per (resource, threshold) per Santiago
     day: the day of the last mail is kept in memory, so a metric that oscillates around a
     threshold does not mail again the same day. A higher threshold has its own mail."""
@@ -343,7 +347,9 @@ def notify(crossed, resources, memory=None, now=None):
         text = message(key, resources[key], lvl)
         notify_desktop("Cuota de servicio al %d %%" % lvl, text, lvl >= 95)
         days = memory.setdefault(key, {}).setdefault("correo", {})
-        if resend_pct >= 80:
+        if lvl < MAIL_MIN_LEVEL.get(key, 0):
+            log.append((key, lvl, "sin correo (correo desde %d %%)" % MAIL_MIN_LEVEL[key]))
+        elif resend_pct >= 80:
             log.append((key, lvl, "sin correo (Resend sobre 80 %)"))
         elif days.get(str(lvl)) == today:
             log.append((key, lvl, "sin correo (ya enviado hoy)"))
