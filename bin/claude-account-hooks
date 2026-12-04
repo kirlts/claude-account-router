@@ -382,6 +382,13 @@ def run(event):
                 capacity_context.append(q)
         except Exception:
             pass
+    if event.get("hook_event_name") == "UserPromptSubmit" and os.environ.get("PREGUNTA_DIAGNOSTICO", "1") != "0":
+        # Martín 2026-12-04 00:3x: «Siempre hay que estarse preguntando eso. Nunca asumir que esa
+        # respuesta es válida, sino que hay que evaluarla y medirla objetivamente».
+        capacity_context.append(
+            "Preguntas de diagnóstico (Martín, 04-12): ante cada arreglo, pieza o respuesta, ¿cómo funciona?, "
+            "¿es la forma apropiada?, ¿por qué le serviría a otro espacio de otro rubro?, ¿de dónde sale?, "
+            "¿cómo lo veo? Ninguna respuesta vale sin medirla.")
     project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ""
     _, routes = load_config()
     if not routes:
