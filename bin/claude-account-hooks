@@ -382,6 +382,15 @@ def run(event):
                 capacity_context.append(r)
         except Exception:
             pass
+    if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):
+        try:  # open production alerts (GitHub issues labelled alerta), whatever the account or folder
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import alertas
+            a = alertas.context(event)
+            if a:
+                capacity_context.append(a)
+        except Exception:
+            pass
     if event.get("hook_event_name") == "UserPromptSubmit":
         try:  # quota watch: services at or over 50 % of a limit
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
@@ -395,7 +404,7 @@ def run(event):
     _, routes = load_config()
     if not routes:
         if capacity_context:
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": event.get("hook_event_name") or "UserPromptSubmit",
                                                      "additionalContext": "\n".join(capacity_context)}}, ensure_ascii=False))
         return 0
     own_route = route_for(expand(project), routes) if project else None
