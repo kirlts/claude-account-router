@@ -266,16 +266,23 @@ Also recorded, with no percentage: Resend sends of the day (Pro has no daily cap
 
 ## Production alerts in every session
 
-The production alerts are open issues labelled `alerta` in `alanberstein1/conversio-connect` (created and closed by `kb-okos/tools/alertas_a_issues.py`). `lib/alertas.py`, run by `claude-account-hooks run`, puts them in the context of every session of every profile, whatever folder it was opened in. On 2026-12-10 an issue stayed open 3 h without any session reading it.
+The production alerts are open issues with a label in a GitHub repository, declared in `~/.config/claude-account-router/alertas.conf`:
+
+```
+repo OWNER/NAME
+label alerta
+```
+
+`lib/alertas.py`, run by `claude-account-hooks run`, puts them in the context of every session of every profile, whatever folder it was opened in. Without the file nothing is shown. On 2026-12-10 an alert stayed open 3 h without any session reading it.
 
 | Event | What the session gets |
 |---|---|
-| `SessionStart`, any source (startup, resume, clear, compact) | The count and, for up to 10 issues, number, title and age, plus `gh issue list -R alanberstein1/conversio-connect --label alerta`. Nothing when none are open |
+| `SessionStart`, any source (startup, resume, clear, compact) | The count and, for up to 10 issues, number, title and age, plus the `gh issue list` command that lists them. Nothing when none are open |
 | `UserPromptSubmit` | Only issues this session has not seen. A session with no state of its own (started before the hook existed) gets the full list on its first prompt |
 
-`gh` is called at most once every 2 minutes for the whole machine (`~/.cache/claude-account-router/alertas/cache.json`), with a 3 s limit. What each session saw is in `sesiones/<session_id>.json` next to it, removed after 14 days. No `gh`, no network, a timeout or any error adds nothing and writes one line to `alertas.log`; a failure is cached too, so an offline machine does not wait 3 s on every prompt. The session is never blocked.
+`gh` is called at most once every 2 minutes for the whole machine (`~/.cache/claude-account-router/alertas/cache.json`), with a 3 s limit. What each session saw is in `sesiones/<session_id>.json` next to it, removed after 14 days. No `gh`, no network, a timeout or any error adds nothing and writes one line to `alertas.log`. A failure is cached too, so an offline machine does not wait 3 s on every prompt. The session is never blocked.
 
-Nothing to install beyond the hook registration of `claude-account-hooks install`. `python3 lib/alertas.py` prints what a new session would get. `ALERTAS=0` in the hook's environment or `touch ~/.config/claude-account-router/no-alertas` switches it off. `ALERTAS_REPO` and `ALERTAS_ETIQUETA` change the source. Covered by `./tests/test-alertas.sh` with a fake `gh`.
+Nothing to install beyond the hook registration of `claude-account-hooks install`. `python3 lib/alertas.py` prints what a new session would get. `ALERTAS=0` in the hook's environment or `touch ~/.config/claude-account-router/no-alertas` switches it off. Covered by `./tests/test-alertas.sh` with a fake `gh`.
 
 ## Known limits
 

@@ -1,8 +1,9 @@
 """Production alerts in the context of every session, whatever its account or folder.
 
-The alerts are open GitHub issues with the label `alerta` in alanberstein1/conversio-connect
-(created and closed by kb-okos/tools/alertas_a_issues.py). On 2026-12-10 one stayed open 3 h
-without any session seeing it, because none read them.
+The alerts are open GitHub issues with a label (default `alerta`) in the repository named in
+~/.config/claude-account-router/alertas.conf (`repo OWNER/NAME`, optional `label NAME`). Without
+that file nothing is shown. On 2026-12-10 one stayed open 3 h without any session seeing it,
+because none read them.
 
   SessionStart (also after a compaction): the count and, for up to 10 issues, number, title and
   age, plus the command to list them. Nothing when there are none.
@@ -13,8 +14,8 @@ One `gh` call at most every 2 minutes for the whole machine (shared cache in ~/.
 most. Fails open: no gh, no network, a timeout or any error adds nothing and leaves one line in
 alertas.log. The session is never blocked.
 
-Overrides: ALERTAS=0 or ~/.config/claude-account-router/no-alertas switch it off. ALERTAS_DIR,
-ALERTAS_GH, ALERTAS_REPO, ALERTAS_ETIQUETA, ALERTAS_TTL, ALERTAS_TIMEOUT (tests).
+Overrides: ALERTAS=0 or ~/.config/claude-account-router/no-alertas switch it off. ALERTAS_CONF,
+ALERTAS_DIR, ALERTAS_GH, ALERTAS_REPO, ALERTAS_ETIQUETA, ALERTAS_TTL, ALERTAS_TIMEOUT (tests).
 """
 import json
 import os
@@ -33,12 +34,26 @@ SESSION_MAX_AGE = 14 * 86400
 LOG_MAX = 512 * 1024
 
 
+def _conf():
+    """`repo OWNER/NAME` and `label NAME` from alertas.conf. No file, no repo: nothing to show."""
+    conf = {}
+    try:
+        with open(os.environ.get("ALERTAS_CONF") or os.path.join(CONFIG, "alertas.conf"), encoding="utf-8") as f:
+            for line in f:
+                parts = line.split("#", 1)[0].split()
+                if len(parts) == 2 and parts[0] in ("repo", "label"):
+                    conf[parts[0]] = parts[1]
+    except OSError:
+        pass
+    return conf
+
+
 def _repo():
-    return os.environ.get("ALERTAS_REPO") or "alanberstein1/conversio-connect"
+    return os.environ.get("ALERTAS_REPO") or _conf().get("repo")
 
 
 def _label():
-    return os.environ.get("ALERTAS_ETIQUETA") or "alerta"
+    return os.environ.get("ALERTAS_ETIQUETA") or _conf().get("label") or "alerta"
 
 
 def _dir():
@@ -182,7 +197,7 @@ def context(event):
     if os.environ.get("ALERTAS", "1") == "0" or os.path.exists(os.path.join(CONFIG, "no-alertas")):
         return None
     name = event.get("hook_event_name")
-    if name not in ("SessionStart", "UserPromptSubmit"):
+    if name not in ("SessionStart", "UserPromptSubmit") or not _repo():
         return None
     issues = open_alerts()
     if issues is None:
@@ -219,6 +234,9 @@ def context(event):
 
 if __name__ == "__main__":
     import sys
+    if not _repo():
+        print(f"Sin repositorio: falta {os.path.join(CONFIG, 'alertas.conf')}")
+        sys.exit(1)
     text = context({"hook_event_name": "SessionStart", "session_id": ""})
     print(text or "Sin alertas de producción abiertas.")
     sys.exit(0)

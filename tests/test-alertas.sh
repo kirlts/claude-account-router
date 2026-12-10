@@ -21,7 +21,9 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/config" "$TMP/state"
 # Isolated from the real routes, quota state and alerts cache of this machine.
 export XDG_CONFIG_HOME="$TMP/config" XDG_STATE_HOME="$TMP/state" CUOTAS_DIR="$TMP/cuotas" EFICIENCIA_GUARD=0
-export ALERTAS_DIR="$TMP/alertas" ALERTAS_GH="$TMP/fake-gh" ALERTAS_REPO="dueno/repo" FAKE="$TMP"
+export ALERTAS_DIR="$TMP/alertas" ALERTAS_GH="$TMP/fake-gh" FAKE="$TMP"
+mkdir -p "$TMP/config/claude-account-router"
+printf '# repositorio de las alertas\nrepo dueno/repo  # comentario\nlabel alerta\n' > "$TMP/config/claude-account-router/alertas.conf"
 cat > "$TMP/fake-gh" <<'X'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE/llamadas.log"
@@ -138,10 +140,12 @@ check "gh inexistente: nada" "$(ALERTAS_GH="$TMP/no-existe" inicio sg)" ""
 check "gh inexistente: código 0" "$(evento SessionStart sg >/dev/null; echo $?)" "0"
 expira
 check "ALERTAS=0: nada" "$(ALERTAS=0 inicio so)" ""
-mkdir -p "$TMP/config/claude-account-router"
 touch "$TMP/config/claude-account-router/no-alertas"
 check "archivo no-alertas: nada" "$(inicio so)" ""
 rm -f "$TMP/config/claude-account-router/no-alertas"
+expira; rm -f "$TMP/llamadas.log"
+check "sin alertas.conf: nada" "$(ALERTAS_CONF="$TMP/no-existe" inicio sc)" ""
+check "sin alertas.conf: gh no se llama" "$(llamadas)" "0"
 check "módulo roto: la sesión sigue" "$(ALERTAS_DIR=/proc/no-se-puede evento SessionStart sr >/dev/null; echo $?)" "0"
 
 printf '\n%d ok, %d fallan\n' "$pass" "$fail"; [ "$fail" = 0 ]
