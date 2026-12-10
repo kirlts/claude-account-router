@@ -264,6 +264,19 @@ Also recorded, with no percentage: Resend sends of the day (Pro has no daily cap
 
 **Simulate.** `CUOTAS_SIMULADO=<json>` replaces the measurement; the file maps a resource to a percentage or to `{"usado": 85, "limite": 100}`. In simulation notices go to `notificaciones-simuladas.log` in the state directory, unless `CUOTAS_NOTIFY_CMD` or `CUOTAS_MAIL_CMD` inject a fake destination (called with the title and the text appended). `CUOTAS_DIR` moves the state directory. `./tests/test-quota.sh` covers 50, 80, 95, descent, false positives and the fail-open cases without a real measurement or send.
 
+## Production alerts in every session
+
+The production alerts are open issues labelled `alerta` in `alanberstein1/conversio-connect` (created and closed by `kb-okos/tools/alertas_a_issues.py`). `lib/alertas.py`, run by `claude-account-hooks run`, puts them in the context of every session of every profile, whatever folder it was opened in. On 2026-12-10 an issue stayed open 3 h without any session reading it.
+
+| Event | What the session gets |
+|---|---|
+| `SessionStart`, any source (startup, resume, clear, compact) | The count and, for up to 10 issues, number, title and age, plus `gh issue list -R alanberstein1/conversio-connect --label alerta`. Nothing when none are open |
+| `UserPromptSubmit` | Only issues this session has not seen. A session with no state of its own (started before the hook existed) gets the full list on its first prompt |
+
+`gh` is called at most once every 2 minutes for the whole machine (`~/.cache/claude-account-router/alertas/cache.json`), with a 3 s limit. What each session saw is in `sesiones/<session_id>.json` next to it, removed after 14 days. No `gh`, no network, a timeout or any error adds nothing and writes one line to `alertas.log`; a failure is cached too, so an offline machine does not wait 3 s on every prompt. The session is never blocked.
+
+Nothing to install beyond the hook registration of `claude-account-hooks install`. `python3 lib/alertas.py` prints what a new session would get. `ALERTAS=0` in the hook's environment or `touch ~/.config/claude-account-router/no-alertas` switches it off. `ALERTAS_REPO` and `ALERTAS_ETIQUETA` change the source. Covered by `./tests/test-alertas.sh` with a fake `gh`.
+
 ## Known limits
 
 **A session unit covers launches through the router only.** `claude` typed in a terminal does not go through `claudeProcessWrapper`, and a terminal launch through the router runs directly, because a service cannot own the terminal.
@@ -296,6 +309,7 @@ new path, because the marker lives inside the folder that changed name.
 ./tests/test-kill-guard.sh
 ./tests/test-quota.sh
 ./tests/test-credentials-guard.sh
+./tests/test-alertas.sh
 ```
 
 `test-session-unit.sh` needs a systemd user manager and reports itself skipped without one. It kills a stand-in session with SIGKILL and counts what is left, including a process that ignores SIGTERM.
