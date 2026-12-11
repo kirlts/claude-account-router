@@ -284,6 +284,26 @@ label alerta
 
 Nothing to install beyond the hook registration of `claude-account-hooks install`. `python3 lib/alertas.py` prints what a new session would get. `ALERTAS=0` in the hook's environment or `touch ~/.config/claude-account-router/no-alertas` switches it off. Covered by `./tests/test-alertas.sh` with a fake `gh`.
 
+## A project's start-up context, by mention
+
+A session can open in any folder of any profile, and per-folder memory does not follow it. `lib/okos_arranque.py` loads one knowledge-base entry into a session from the first prompt that names the project, and again after every compaction, whatever the folder or account. Declared in `~/.config/claude-account-router/okos-arranque.conf`:
+
+```
+repo OWNER/NAME
+base kb-okos/knowledge-base
+entrada kb-okos/knowledge-base/comprobado/<entry>.md
+tema <entry title>
+activa okos|ocos
+```
+
+| Event | What the session gets |
+|---|---|
+| `UserPromptSubmit`, first prompt matching `activa` (whole words, any case) | The entry, without front matter, metadata bullets or link brackets, under one line with the time of the last commit under `base`. The session is marked |
+| `UserPromptSubmit`, later prompts | Nothing: the block is already in the transcript |
+| `SessionStart` of a marked session (compact, clear, resume) | The block again |
+
+Two `gh api` calls in parallel, 3 s at most, at most once every 10 minutes for the whole machine (`~/.cache/claude-account-router/okos-arranque/cache.json`). The block is capped at 4,000 characters, since Claude Code moves hook context over 10,000 to a file and the other hooks add theirs. On failure the last good copy is used and the block says how old it is; with no copy, a pointer to the entry. Marks are in `sesiones/<session_id>`, removed after 14 days. Without the configuration file nothing happens. `python3 lib/okos_arranque.py` prints the block. `OKOS_ARRANQUE=0` or `touch ~/.config/claude-account-router/no-okos-arranque` switches it off. Covered by `./tests/test-okos-arranque.sh` with a fake `gh`.
+
 ## Known limits
 
 **A session unit covers launches through the router only.** `claude` typed in a terminal does not go through `claudeProcessWrapper`, and a terminal launch through the router runs directly, because a service cannot own the terminal.
@@ -317,6 +337,7 @@ new path, because the marker lives inside the folder that changed name.
 ./tests/test-quota.sh
 ./tests/test-credentials-guard.sh
 ./tests/test-alertas.sh
+./tests/test-okos-arranque.sh
 ```
 
 `test-session-unit.sh` needs a systemd user manager and reports itself skipped without one. It kills a stand-in session with SIGKILL and counts what is left, including a process that ignores SIGTERM.
