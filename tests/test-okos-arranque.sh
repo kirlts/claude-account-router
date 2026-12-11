@@ -106,6 +106,9 @@ check "sin dos líneas vacías seguidas" "$(printf '%s' "$out" | python3 -c 'imp
 has "último ingreso con antigüedad" "$out" "(hace 3 h)"
 has "puntero al texto completo" "$out" 'leer(tema="Arranque de una sesión de OKOS")'
 check "dos llamadas a gh" "$(llamadas)" "2"
+notas="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import okos_arranque as o
+print(o._clean("# T\n\nParte de [[OKOS]].\n\n## Qué es\n\nDescribe la entrada.\n\n## Contexto\n\n### Nota uno\n\n- **Estado:** vigente\n\nTexto uno.\n\n### Nota dos\n\nTexto dos."))' "$(dirname "$HOOKS")/../lib")"
+check "con notas: solo el texto de las notas" "$notas" "$(printf 'Texto uno.\n\nTexto dos.')"
 check "segundo mensaje con OKOS: nada (ya está en la sesión)" "$(prompt s1 'más de OKOS')" ""
 has "compactación: vuelve" "$(inicio s1 compact)" "Regla de prueba: nunca X."
 has "clear: vuelve" "$(inicio s1 clear)" "Regla de prueba: nunca X."

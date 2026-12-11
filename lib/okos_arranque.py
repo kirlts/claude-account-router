@@ -180,6 +180,11 @@ def _cached(conf):
 def _clean(md):
     """The entry as the model should read it: no front matter, no metadata bullets, wiki links as plain names."""
     md = re.sub(r"\A---\n.*?\n---\n", "", md, flags=re.S)
+    # An entry with notes: only the notes reach the session. The title, «Qué es» and
+    # «Por qué existe» describe the entry for the knowledge base, not for the work.
+    if re.search(r"(?m)^### ", md):
+        md = "\n".join(l for l in md[re.search(r"(?m)^### ", md).start():].splitlines()
+                       if not l.startswith("### ") and not l.startswith("## "))
     out = []
     for line in md.splitlines():
         if re.match(r"^\s*- \*\*[^*]+:\*\*", line) or re.match(r"^Parte de \[\[", line):
