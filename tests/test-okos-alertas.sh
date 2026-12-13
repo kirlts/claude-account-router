@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the open alerts in a session that named OKOS (lib/okos_alertas.py through claude-account-hooks run):
-# a new alert shown in full once, then one line; the ETag and the 304 path; no alerts, nothing; a failing,
+# a new alert shown in full once, then one line on EVERY turn (never suppressed when the set is unchanged);
+# issues labeled aviso as one more separate line on every turn, from a second request; the ETag and the 304 path; no alerts, nothing; a failing,
 # slow or missing gh adds nothing and does not break the hook; sessions that never named OKOS are not served.
 #
 #   ./tests/test-okos-alertas.sh
@@ -38,6 +39,13 @@ esac
 case "$*" in
   *contents/*) echo "# Arranque"; echo "Regla de prueba." ;;
   *commits\?path=*) echo "2026-12-12T10:00:00Z" ;;
+  *issues\?labels=aviso\&state=open*)
+    etag="$(cat "$FAKE/etag-aviso" 2>/dev/null || echo '"a0"')"
+    if printf '%s' "$*" | grep -qF "If-None-Match: $etag"; then
+      printf 'HTTP/2.0 304 Not Modified\nEtag: %s\n\n' "$etag"; exit 1
+    fi
+    printf 'HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\nEtag: %s\n\n' "$etag"
+    cat "$FAKE/avisos.json" 2>/dev/null || echo '[]' ;;
   *issues\?labels=alerta\&state=open*)
     etag="$(cat "$FAKE/etag")"
     if printf '%s' "$*" | grep -qF "If-None-Match: $etag"; then
@@ -55,9 +63,12 @@ print(json.dumps({"number":int(sys.argv[1]),"title":sys.argv[2],"created_at":sys
 SINCE="$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)"
 BODY=$'<!-- cause: x -->\n\nLine is not publishing since 12:00.\n\nDiagnostic command: `bash scripts/release/diagnose.sh --line`\n\nFix command: none'
 set_issues() { printf '[%s]' "$(IFS=,; echo "$*")" > "$TMP/issues.json"; }
+set_avisos() { printf '[%s]' "$(IFS=,; echo "$*")" > "$TMP/avisos.json"; }
+set_etag_aviso() { printf '%s' "\"$1\"" > "$TMP/etag-aviso"; }
 set_etag() { printf '%s' "\"$1\"" > "$TMP/etag"; }
 modo() { printf '%s' "$1" > "$TMP/modo"; }
-alertas_calls() { [ -f "$TMP/llamadas.log" ] && grep -c 'issues?labels' "$TMP/llamadas.log" || echo 0; }
+alertas_calls() { [ -f "$TMP/llamadas.log" ] && grep -c 'issues?labels=alerta' "$TMP/llamadas.log" || echo 0; }
+avisos_calls() { [ -f "$TMP/llamadas.log" ] && grep -c 'issues?labels=aviso' "$TMP/llamadas.log" || echo 0; }
 contexto() { python3 -c 'import json,sys
 t=sys.stdin.read().strip()
 print(json.loads(t)["hookSpecificOutput"]["additionalContext"] if t else "")'; }
@@ -85,18 +96,19 @@ has "comando de diagnóstico del cuerpo" "$out" "bash scripts/release/diagnose.s
 hasnt "no copia el comando de arreglo" "$out" "Fix command"
 out="$(tool s1)"
 hasnt "después de una herramienta ya no sale completa" "$out" "Release line is stopped"
-check "resultado idéntico al anterior: no llega nada" "$out" ""
-check "otro mensaje con el mismo conjunto: nada" "$(prompt s1 'más')" ""
+check "conjunto idéntico: la línea con su número llega igual, en cada turno" "$out" "Alertas ya mostradas y todavía abiertas: #101"
+check "otro mensaje con el mismo conjunto: la línea otra vez" "$(prompt s1 'más')" "Alertas ya mostradas y todavía abiertas: #101"
+check "y otra herramienta: la línea otra vez" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #101"
 
 echo "Cada sesión lleva su propio estado"
 has "otra sesión recibe la alerta completa en su primer mensaje con OKOS" "$(prompt s2 'hablemos de ocos')" "Release line is stopped"
-check "y después, con el mismo conjunto, nada" "$(tool s2)" ""
+check "y después, con el mismo conjunto, la línea" "$(tool s2)" "Alertas ya mostradas y todavía abiertas: #101"
 
 echo "ETag y 304"
 before="$(alertas_calls)"
 out="$(tool s1)"
-check "con el mismo ETag la respuesta es 304 y no llega nada nuevo" "$out" ""
-grep 'issues?labels' "$TMP/llamadas.log" | tail -1 | grep -qF 'If-None-Match: "e1"' && ok "la consulta lleva If-None-Match con el ETag guardado" || no "falta If-None-Match"
+check "con el mismo ETag la respuesta es 304: sin alerta completa nueva, solo la línea" "$out" "Alertas ya mostradas y todavía abiertas: #101"
+grep 'issues?labels=alerta' "$TMP/llamadas.log" | tail -1 | grep -qF 'If-None-Match: "e1"' && ok "la consulta lleva If-None-Match con el ETag guardado" || no "falta If-None-Match"
 check "cada mensaje y cada herramienta consulta (no hay caché de tiempo)" "$(( $(alertas_calls) - before ))" "1"
 set_etag e2; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")" "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
 out="$(tool s1)"
@@ -104,10 +116,10 @@ has "ETag nuevo: la alerta 102 sale completa" "$out" "Queue is blocked"
 has "sin comando en el cuerpo, lo dice" "$out" "el issue no declara comando"
 has "la 101 queda en la línea" "$out" "#101"
 hasnt "la 101 no se repite completa" "$out" "Release line is stopped"
-check "tras mostrar la 102, el mismo conjunto no repite nada" "$(tool s1)" ""
+check "tras mostrar la 102, el mismo conjunto repite solo la línea con los dos números" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #101, #102"
 set_etag e2b; set_issues "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
 check "se cerró la 101: llega la línea con las abiertas ya mostradas" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #102"
-check "y después, nada" "$(tool s1)" ""
+check "y después, la línea otra vez" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #102"
 set_etag e2c; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")" "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
 tool s1 >/dev/null
 
@@ -124,7 +136,7 @@ modo falla
 check "gh falla: nada y el hook termina bien" "$(tool s1)" ""
 evento PostToolUse s1 "" >/dev/null; check "gh falla: código de salida 0" "$?" "0"
 modo ok
-check "tras la falla, con el mismo conjunto, sigue sin repetir" "$(tool s1)" ""
+check "tras la falla, con el mismo conjunto, sigue la línea de las ya mostradas" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #101"
 modo lento
 t0=$(date +%s); out="$(OKOS_ALERTAS_TIMEOUT=1 tool s1)"; t1=$(date +%s)
 check "gh lento: nada" "$out" ""
@@ -136,6 +148,41 @@ set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")"
 OKOS_ALERTAS_GH=/no/existe check "sin gh: nada" "$(OKOS_ALERTAS_GH=/no/existe tool s1)" ""
 check "OKOS_ALERTAS=0 apaga el aviso" "$(OKOS_ALERTAS=0 tool s1)" ""
 hasnt "el registro no contiene credenciales" "$(cat "$TMP/alertas/okos-alertas.log")" "ghp_"
+
+echo "Avisos (trabajo olvidado)"
+set_etag f1; set_issues
+set_etag_aviso a1; set_avisos "$(issue 201 'PR 4511 without movement for 9 days' "$SINCE" 'x')" "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')"
+out="$(prompt s5 'OKOS')"
+has "un aviso abierto llega como línea con sus números" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+hasnt "el título del aviso no se copia (solo números)" "$out" "without movement"
+hasnt "sin alertas no aparece la línea de alertas" "$out" "Alertas ya mostradas"
+check "en cada turno, otra vez la misma línea" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+check "y en el siguiente" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+before_a="$(avisos_calls)"; before_l="$(alertas_calls)"; tool s5 >/dev/null
+check "cada turno hace una consulta por etiqueta" "$(( $(avisos_calls) - before_a )) $(( $(alertas_calls) - before_l ))" "1 1"
+grep 'issues?labels=aviso' "$TMP/llamadas.log" | tail -1 | grep -qF 'If-None-Match: "a1"' && ok "la consulta de avisos lleva su propio If-None-Match" || no "falta If-None-Match en avisos"
+echo "  alerta y aviso juntos, separados"
+set_etag f2; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")"
+out="$(tool s5)"
+has "la alerta nueva sale completa" "$out" "Release line is stopped"
+has "los avisos van en su propia línea" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+hasnt "los avisos no entran en la línea de alertas" "$(printf '%s' "$out" | grep 'Alerta')" "#201"
+out="$(tool s5)"
+has "después: línea de alertas" "$out" "Alertas ya mostradas y todavía abiertas: #101"
+has "y línea de avisos" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+set_etag_aviso a2; set_avisos
+check "se cierran los avisos: queda solo la línea de alertas" "$(tool s5)" "Alertas ya mostradas y todavía abiertas: #101"
+set_etag_aviso a3; set_avisos "$(issue 203 'Nightly failed' "$SINCE" 'x')"; set_etag f3; set_issues
+check "solo avisos y sin alertas: solo la línea de avisos" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #203"
+echo "  una consulta que falla no apaga la otra"
+set_etag_aviso a4; set_avisos "$(issue 204 'Stale PR' "$SINCE" 'x')"; set_etag f4; printf 'basura' > "$TMP/issues.json"
+check "alertas ilegibles: los avisos llegan igual" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #204"
+set_etag f5; set_issues; set_etag_aviso a5; printf 'basura' > "$TMP/avisos.json"
+check "avisos ilegibles y sin alertas: nada" "$(tool s5)" ""
+set_etag_aviso a6; set_avisos
+check "sin alertas ni avisos: nada" "$(tool s5)" ""
+t0=$(date +%s%N); tool s5 >/dev/null; t1=$(date +%s%N)
+echo "  latencia con el gh simulado, dos consultas en paralelo: $(( (t1 - t0) / 1000000 )) ms (hook entero)"
 
 echo; printf '%d pasaron, %d fallaron\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

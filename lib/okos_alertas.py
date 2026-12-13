@@ -7,7 +7,13 @@ that named OKOS) are served; the detection is that module's own session mark, un
   GET /repos/OWNER/NAME/issues?labels=alerta&state=open, through `gh api -i` with If-None-Match. The ETag and the
   body are cached; a 304 answer costs nothing against the API limit and the cached body is used.
   Each alert not yet shown to the session: number, title, since when, diagnostic command from the issue body.
-  Alerts already shown and still open: one line with their numbers. No open alerts: nothing is added.
+  Alerts already shown and still open: on EVERY turn, one line with their numbers (agreement of 2026-12-12:
+  an ignored alert never goes quiet; an identical turn is not suppressed).
+  Issues labeled `aviso` (forgotten work: open PRs without movement, branches without PR, failed nightly
+  tests; not urgent): a second request, same shape, and one more line with their numbers on every turn, apart
+  from the alerts. GitHub's `labels=a,b` is AND, not OR, and the search API has its own 30 per minute limit and
+  no freshness guarantee, so the two labels go in two requests run at the same time (one latency, not two).
+  Nothing open under either label: nothing is added.
 
 `gh api` carries the credential itself; this module never reads or prints it. Fails open: no gh, no network, a
 timeout or any error adds nothing and writes one line to okos-alertas.log. The session is never blocked.
@@ -15,7 +21,7 @@ timeout or any error adds nothing and writes one line to okos-alertas.log. The s
 Repository: `repo OWNER/NAME` of ~/.config/claude-account-router/okos-arranque.conf (the same file that
 activates the session). Overrides: OKOS_ALERTAS=0 or ~/.config/claude-account-router/no-okos-alertas switch it
 off; OKOS_ALERTAS_DIR (default ~/.cache/claude-tmp/okos-alertas), OKOS_ALERTAS_GH, OKOS_ALERTAS_REPO,
-OKOS_ALERTAS_LABEL, OKOS_ALERTAS_TIMEOUT (tests).
+OKOS_ALERTAS_LABEL, OKOS_ALERTAS_AVISO_LABEL, OKOS_ALERTAS_TIMEOUT (tests).
 """
 import json
 import os
@@ -24,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import okos_arranque
@@ -75,13 +82,13 @@ def _kill(p):
         p.communicate()
 
 
-def _cache_path():
-    return os.path.join(_dir(), "cache.json")
+def _cache_path(label):
+    return os.path.join(_dir(), "cache-" + re.sub(r"[^A-Za-z0-9_.-]", "_", label) + ".json")
 
 
-def _read_cache(repo):
+def _read_cache(repo, label):
     try:
-        with open(_cache_path(), encoding="utf-8") as f:
+        with open(_cache_path(label), encoding="utf-8") as f:
             cache = json.load(f)
         if cache.get("repo") == repo and isinstance(cache.get("issues"), list) and cache.get("etag"):
             return cache
@@ -113,14 +120,14 @@ def _parse(raw):
     return int(m.group(1)), headers, body
 
 
-def open_alerts(repo):
+def open_alerts(repo, label=None):
     """Open issues with the label, as a list of dicts, or None on failure. A 304 reuses the cached body."""
     gh = _gh()
     if not gh:
         _log("gh falla: gh no está instalado")
         return None
-    cache = _read_cache(repo)
-    label = os.environ.get("OKOS_ALERTAS_LABEL") or "alerta"
+    label = label or os.environ.get("OKOS_ALERTAS_LABEL") or "alerta"
+    cache = _read_cache(repo, label)
     cmd = [gh, "api", "-i", f"repos/{repo}/issues?labels={label}&state=open&per_page=100"]
     if cache:
         cmd += ["-H", f"If-None-Match: {cache['etag']}"]
@@ -145,7 +152,7 @@ def open_alerts(repo):
         return None
     status, headers, body = parsed
     if status == 304 and cache:
-        _log("304: copia local vigente")
+        _log(f"304 {label}: copia local vigente")
         return cache["issues"]
     if status != 200:
         _log(f"gh falla: HTTP {status}")
@@ -162,10 +169,10 @@ def open_alerts(repo):
               and "pull_request" not in i]
     if headers.get("etag"):
         try:
-            _write_json(_cache_path(), {"repo": repo, "etag": headers["etag"], "issues": issues})
+            _write_json(_cache_path(label), {"repo": repo, "etag": headers["etag"], "issues": issues})
         except OSError:
             pass
-    _log(f"200: {len(issues)} abiertas")
+    _log(f"200 {label}: {len(issues)} abiertas")
     return issues
 
 
@@ -222,12 +229,19 @@ def _prune_sessions():
         pass
 
 
-def render(issues, shown):
-    new = [i for i in issues if i["number"] not in shown]
-    # The repeat line only appears when the set of open alerts differs from the last injection to this
-    # session (a new one, or one that closed); an identical result adds nothing.
-    changed = {i["number"] for i in issues} != set(shown)
-    old = [i for i in issues if i["number"] in shown] if changed else []
+def open_both(repo):
+    """(alerts, avisos), each a list or None on failure, fetched at the same time."""
+    aviso_label = os.environ.get("OKOS_ALERTAS_AVISO_LABEL") or "aviso"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(open_alerts, repo)
+        v = pool.submit(open_alerts, repo, aviso_label)
+        return a.result(), v.result()
+
+
+def render(issues, shown, avisos=None):
+    new = [i for i in issues or [] if i["number"] not in shown]
+    # Alerts that stay open appear on every turn as one line with their numbers; only the new ones in full.
+    old = [i for i in issues or [] if i["number"] in shown]
     out = []
     for i in new:
         title = " ".join(i["title"].split())[:TITLE_MAX]
@@ -236,6 +250,8 @@ def render(issues, shown):
                    f"  Diagnóstico: {cmd or 'el issue no declara comando'}")
     if old:
         out.append("Alertas ya mostradas y todavía abiertas: " + ", ".join(f"#{i['number']}" for i in old))
+    if avisos:
+        out.append("Avisos abiertos (trabajo olvidado, no urgentes): " + ", ".join(f"#{i['number']}" for i in avisos))
     return "\n".join(out)
 
 
@@ -253,17 +269,18 @@ def context(event):
         repo = _repo()
         if not repo:
             return None
-        issues = open_alerts(repo)
-        if issues is None:
+        issues, avisos = open_both(repo)
+        if issues is None and avisos is None:
             return None
         shown = _shown(session)
-        text = render(issues, shown)
-        try:  # only still-open alerts stay marked: one that closes and reopens shows in full again
-            _write_json(_state_path(session), sorted({i["number"] for i in issues}))
-            _prune_sessions()
-        except OSError as e:
-            _log(f"no se pudo guardar el estado de la sesión: {e}")
-        return text or None  # no open alerts: empty text, nothing added
+        text = render(issues, shown, avisos)
+        if issues is not None:  # a failed alerts read keeps what the session already saw
+            try:  # only still-open alerts stay marked: one that closes and reopens shows in full again
+                _write_json(_state_path(session), sorted({i["number"] for i in issues}))
+                _prune_sessions()
+            except OSError as e:
+                _log(f"no se pudo guardar el estado de la sesión: {e}")
+        return text or None  # nothing open: empty text, nothing added
     except Exception as e:  # a hook never blocks the session
         _log(f"error: {e!r}")
         return None
@@ -271,5 +288,5 @@ def context(event):
 
 if __name__ == "__main__":
     repo = _repo()
-    found = open_alerts(repo) if repo else None
-    print(render(found, set()) if found else "Sin alertas abiertas (o sin lectura posible; ver okos-alertas.log)")
+    found, avisos = open_both(repo) if repo else (None, None)
+    print(render(found, set(), avisos) if (found or avisos) else "Sin alertas ni avisos abiertos (o sin lectura posible; ver okos-alertas.log)")
