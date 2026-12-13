@@ -300,6 +300,15 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+        # The release line (release-controller/, scripts/release/) changes only with Martín's approval.
+        try:
+            import release_line_guard
+            status, message = release_line_guard.refuse(event)
+        except Exception:  # a broken import must not block unrelated work; the guard itself fails closed
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
         # A held real recipient never enters a command, a seed, a setting or an outgoing call.
         try:
             import recipients_guard
@@ -354,6 +363,13 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+    if event.get("hook_event_name") == "PostToolUse":
+        try:  # the approved change moved the release line's state; the approval follows it
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import release_line_guard
+            release_line_guard.after(event)
+        except Exception:
+            pass
     if event.get("hook_event_name") in ("PreToolUse", "Stop") and os.environ.get("EFICIENCIA_GUARD", "1") != "0":
         # An hour from a critical path, a ready step started, and no empty reports to a director.
         try:

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Release line lock (`lib/release_line_guard.py`, decision 27 of the deployment specification): writes into `release-controller/` and `scripts/release/` of `alanberstein1/conversio-connect` clones wait for an `AskUserQuestion` answer `Aprobar` from Martín, bound to the state of those folders. Tests: `tests/test-release-line-guard.sh`.
 - `bin/ruta` and `lib/efficiency_guard.py`, in every session of every profile: `ruta` computes a finish time from measured steps and their dependencies, and when Martín writes, the session is told which steps of its route are ready. Nothing blocks: on 2026-11-18 the hour, management and ready-step refusals were removed (no hook evaluates text; a preference is not a hook). Tests: `tests/test-efficiency-guard.sh`.
 - Measured capacity (`lib/capacity.py`): every prompt gets the median and p90 of the subagents of the last 7 days on this machine and the commits of that week, cached 3 hours.
 

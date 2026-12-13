@@ -260,6 +260,8 @@ Also recorded, with no percentage: Resend sends of the day (Pro has no daily cap
 
 `CREDENTIALS_GUARD=0` and `AI_CALL_GUARD=0` in the hook's environment switch each rule off. Covered by `./tests/test-credentials-guard.sh`, which includes a sabotage case (with the patterns removed, the same commands pass). Limits: a command that builds the path from pieces at run time (`$(echo ...)`) or a script that a script runs is not seen.
 
+**Release line lock.** `lib/release_line_guard.py`, run by `claude-account-hooks run`, in every account and folder (decision 27 of the deployment specification). A write into `release-controller/` or `scripts/release/` of a clone or worktree whose git remote is `alanberstein1/conversio-connect` is refused (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, and Bash: redirections, `tee`, `sed -i`, `cp`, `mv`, `install`, `ln`, `rsync`, `rm`, `touch`, `dd of=`, `patch`, `git apply`, `git checkout|restore|rm|mv|clean` of those paths, `bash -c` bodies) unless the session transcript has an `AskUserQuestion` answer `Aprobar` newer than the last refusal. Only `toolUseResult.answers` of a `"type":"user"` entry is read, never free text. The refusal tells the session to ask with the options `Aprobar` / `Rechazar`, stating what changes and why. The approval is bound to a hash of the content of the two folders in that worktree; PostToolUse follows the session's own approved edits, and any other change asks again. State: `~/.cache/claude-tmp/release-line-guard/`. Not covered: interpreter one-liners, build steps or scripts that write there by themselves, paths known only at run time, and branch operations (checkout of a branch, merge, rebase, pull) that change the folders as a side effect. Fails closed for calls that name the folders and cannot be judged. Covered by `./tests/test-release-line-guard.sh`, which breaks one guard line per behavior and expects red.
+
 **Switch off.** `touch ~/.config/claude-account-router/no-cuotas` stops the watch and the hook. `rm` the file to resume. `systemctl --user disable --now claude-quota-watch.timer` removes the timer.
 
 **Simulate.** `CUOTAS_SIMULADO=<json>` replaces the measurement; the file maps a resource to a percentage or to `{"usado": 85, "limite": 100}`. In simulation notices go to `notificaciones-simuladas.log` in the state directory, unless `CUOTAS_NOTIFY_CMD` or `CUOTAS_MAIL_CMD` inject a fake destination (called with the title and the text appended). `CUOTAS_DIR` moves the state directory. `./tests/test-quota.sh` covers 50, 80, 95, descent, false positives and the fail-open cases without a real measurement or send.
@@ -338,6 +340,7 @@ new path, because the marker lives inside the folder that changed name.
 ./tests/test-credentials-guard.sh
 ./tests/test-alertas.sh
 ./tests/test-okos-arranque.sh
+./tests/test-release-line-guard.sh
 ```
 
 `test-session-unit.sh` needs a systemd user manager and reports itself skipped without one. It kills a stand-in session with SIGKILL and counts what is left, including a process that ignores SIGTERM.
