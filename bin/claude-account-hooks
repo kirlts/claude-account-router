@@ -382,6 +382,13 @@ def run(event):
                 capacity_context.append(r)
         except Exception:
             pass
+    if event.get("hook_event_name") == "SessionStart":
+        try:  # worktrees whose branch is in origin/main: removed by a detached process, nothing added to the context
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import worktrees_limpieza
+            worktrees_limpieza.context(event)
+        except Exception:
+            pass
     if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):
         try:  # open production alerts (GitHub issues labelled alerta), whatever the account or folder
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
@@ -398,6 +405,15 @@ def run(event):
             q = quota.context()
             if q:
                 capacity_context.append(q)
+        except Exception:
+            pass
+    if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):
+        try:  # commitments this very session asked to keep across compactions
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import compromisos_guard
+            k = compromisos_guard.context(event.get("session_id"), event.get("hook_event_name"), event.get("cwd"))
+            if k:
+                capacity_context.append(k)
         except Exception:
             pass
     if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):

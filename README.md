@@ -284,6 +284,14 @@ label alerta
 
 Nothing to install beyond the hook registration of `claude-account-hooks install`. `python3 lib/alertas.py` prints what a new session would get. `ALERTAS=0` in the hook's environment or `touch ~/.config/claude-account-router/no-alertas` switches it off. Covered by `./tests/test-alertas.sh` with a fake `gh`.
 
+## Worktrees already in main
+
+`lib/worktrees_limpieza.py`, started by `claude-account-hooks run` on `SessionStart`, removes the linked worktrees of the clones of the repository named in `~/.config/claude-account-router/worktrees-limpieza.conf` (`repo OWNER/NAME`, optional `raiz <dir>` and `gracia_horas N`) whose branch tip is an ancestor of the clone's local `origin/main`. On 2026-12-12 one clone held 631.
+
+It uses `git worktree remove` without `--force`, so git refuses a worktree with uncommitted or untracked files. It also skips the main worktree, detached and locked worktrees, worktrees younger than the grace period (24 h) and any worktree with a process whose working directory is inside it (`/proc/*/cwd`). Afterwards it runs `git worktree prune`. It fetches nothing.
+
+The hook returns at once and adds no context: the pass runs in a detached process under a lock, at most once per hour, with a 120 s budget; what it removes goes to `~/.cache/claude-account-router/worktrees/limpieza.log`. Clones are looked up under `$HOME` to depth 2 by origin URL. `python3 lib/worktrees_limpieza.py --run` runs a pass by hand. `WORKTREES_LIMPIEZA=0` or `touch ~/.config/claude-account-router/no-worktrees-limpieza` switches it off. Covered by `./tests/test-worktrees-limpieza.sh`, including a sabotage case.
+
 ## A project's start-up context, by mention
 
 A session can open in any folder of any profile, and per-folder memory does not follow it. `lib/okos_arranque.py` loads one knowledge-base entry into a session from the first prompt that names the project, and again after every compaction, whatever the folder or account. Declared in `~/.config/claude-account-router/okos-arranque.conf`:
@@ -338,6 +346,7 @@ new path, because the marker lives inside the folder that changed name.
 ./tests/test-credentials-guard.sh
 ./tests/test-alertas.sh
 ./tests/test-okos-arranque.sh
+./tests/test-worktrees-limpieza.sh
 ```
 
 `test-session-unit.sh` needs a systemd user manager and reports itself skipped without one. It kills a stand-in session with SIGKILL and counts what is left, including a process that ignores SIGTERM.
