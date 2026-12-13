@@ -12,7 +12,14 @@ that named OKOS) are served; the detection is that module's own session mark, un
   Issues labeled `aviso` (forgotten work: open PRs without movement, branches without PR, failed nightly
   tests; not urgent): a second request, same shape, and one more line with their numbers, apart from the
   alerts, under the same rule: injected when the set of open avisos changed since the last injection to that
-  session (a new one, or one that closed), silent while identical. GitHub's `labels=a,b` is AND, not OR, and the search API has its own 30 per minute limit and
+  session (a new one, or one that closed), silent while identical. One session takes each aviso (agreement of
+  2026-12-12: "Una sola sesión lo toma y lo cierra"): the first session that sees an aviso nobody holds posts one
+  comment on the issue, `<!-- okos-aviso-taken session=ID host=HOST -->`, reads the comments oldest first and the
+  first marker of a live session wins; the other sessions, on this or another machine, no longer get that aviso in
+  their line. The comments of an aviso are read once per machine (cache in owners/N.json), never on every tool
+  call; with nothing new there is no extra request. A marker of a session on this host is dead when its session
+  file is gone or untouched for 24 h (each hook call touches it); a marker of another host is dead 24 h after
+  its comment. A dead owner leaves the aviso takeable again. GitHub's `labels=a,b` is AND, not OR, and the search API has its own 30 per minute limit and
   no freshness guarantee, so the two labels go in two requests run at the same time (one latency, not two).
   Nothing open under either label: nothing is added.
 
@@ -28,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import signal
 import subprocess
 import time
@@ -219,6 +227,124 @@ def _shown(session):
         return set()
 
 
+MARKER = re.compile(r"<!--\s*okos-aviso-taken\s+session=(\S+?)(?:\s+host=(\S+?))?\s*-->")
+ALIVE_S = 24 * 3600
+
+
+def _host():
+    return os.environ.get("OKOS_ALERTAS_HOST") or socket.gethostname()
+
+
+def _gh_call(args, what):
+    """stdout of `gh api ...` or None; same limits as the issue reads (own process group, timeout)."""
+    gh = _gh()
+    if not gh:
+        return None
+    timeout = float(os.environ.get("OKOS_ALERTAS_TIMEOUT") or 3)
+    try:
+        p = subprocess.Popen([gh, "api", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+    except OSError as e:
+        _log(f"gh falla ({what}): {e}")
+        return None
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(p)
+        _log(f"gh falla ({what}): sin respuesta en {timeout:g} s")
+        return None
+    if p.returncode != 0:
+        _log(f"gh falla ({what}): código {p.returncode}: {((err or '').strip().splitlines() or [''])[-1][:200]}")
+        return None
+    return out
+
+
+def _owners_path(number):
+    return os.path.join(_dir(), "owners", f"{int(number)}.json")
+
+
+def _read_markers(repo, number):
+    """Markers of the issue's comments, oldest first, as [{session, host, created_at}], or None on failure."""
+    out = _gh_call([f"repos/{repo}/issues/{number}/comments?per_page=100"], f"comentarios #{number}")
+    try:
+        comments = json.loads(out) if out is not None else None
+        if not isinstance(comments, list):
+            return None
+    except ValueError:
+        return None
+    markers = []
+    for c in comments:
+        m = MARKER.search(c.get("body") or "") if isinstance(c, dict) else None
+        if m:
+            markers.append({"session": m.group(1), "host": m.group(2) or "", "created_at": c.get("created_at") or ""})
+    try:
+        _write_json(_owners_path(number), {"markers": markers})
+    except OSError:
+        pass
+    _log(f"comentarios #{number}: {len(markers)} marcas")
+    return markers
+
+
+def _cached_markers(number):
+    try:
+        with open(_owners_path(number), encoding="utf-8") as f:
+            m = json.load(f).get("markers")
+        return m if isinstance(m, list) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _alive(marker):
+    if marker.get("host") == _host():
+        try:
+            return time.time() - os.path.getmtime(okos_arranque._session_path(marker["session"])) < ALIVE_S
+        except OSError:
+            return False
+    try:
+        t = datetime.fromisoformat(marker["created_at"].replace("Z", "+00:00"))
+        return time.time() - t.timestamp() < ALIVE_S
+    except (ValueError, KeyError, AttributeError):
+        return False
+
+
+def _winner(markers):
+    return next((m["session"] for m in markers if _alive(m)), None)
+
+
+def mine(repo, session, avisos):
+    """The avisos this session holds: the ones it already owns and the ones nobody holds (it takes them)."""
+    keep = []
+    for i in avisos:
+        n = i["number"]
+        markers = _cached_markers(n)
+        if markers is None:  # first sight on this machine: the only read of this aviso's comments
+            markers = _read_markers(repo, n)
+            if markers is None:
+                continue  # unknown: neither shown nor taken
+        owner = _winner(markers)
+        if owner is None:
+            body = f"<!-- okos-aviso-taken session={session} host={_host()} -->\nTaken by a session, which resolves and closes it."
+            if _gh_call([f"repos/{repo}/issues/{n}/comments", "-f", f"body={body}"], f"tomar #{n}") is None:
+                continue
+            markers = _read_markers(repo, n)  # the first marker of a live session wins, whoever posted first
+            if markers is None:
+                continue
+            owner = _winner(markers)
+        if owner == session:
+            keep.append(i)
+    return keep
+
+
+def _forget_owners(open_numbers):
+    d = os.path.join(_dir(), "owners")
+    try:
+        for name in os.listdir(d):
+            if name.endswith(".json") and name[:-5].isdigit() and int(name[:-5]) not in open_numbers:
+                os.remove(os.path.join(d, name))
+    except OSError:
+        pass
+
+
 def _avisos_path(session):
     return os.path.join(_dir(), "sesiones", re.sub(r"[^A-Za-z0-9_.-]", "_", session) + ".avisos.json")
 
@@ -267,7 +393,7 @@ def render(issues, shown, avisos=None, avisos_changed=True):
     if old:
         out.append("Alertas ya mostradas y todavía abiertas: " + ", ".join(f"#{i['number']}" for i in old))
     if avisos and avisos_changed:
-        out.append("Avisos abiertos (trabajo olvidado, no urgentes): " + ", ".join(f"#{i['number']}" for i in avisos))
+        out.append("Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra): " + ", ".join(f"#{i['number']}" for i in avisos))
     return "\n".join(out)
 
 
@@ -288,6 +414,13 @@ def context(event):
         issues, avisos = open_both(repo)
         if issues is None and avisos is None:
             return None
+        try:  # activity: a session that keeps working keeps its avisos
+            os.utime(okos_arranque._session_path(session))
+        except OSError:
+            pass
+        if avisos is not None:
+            _forget_owners({i["number"] for i in avisos})
+            avisos = mine(repo, session, avisos)
         shown = _shown(session)
         last_avisos = _avisos_shown(session)
         now_avisos = {i["number"] for i in avisos or []}

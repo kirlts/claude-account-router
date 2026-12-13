@@ -39,6 +39,22 @@ esac
 case "$*" in
   *contents/*) echo "# Arranque"; echo "Regla de prueba." ;;
   *commits\?path=*) echo "2026-12-12T10:00:00Z" ;;
+  *issues/*/comments*)
+    n="$(printf '%s\n' "$*" | head -n1 | sed -E 's|.*issues/([0-9]+)/comments.*|\1|')"
+    f="$FAKE/comentarios-$n.json"
+    if printf '%s' "$*" | grep -q -- '-f body='; then
+      body="$(printf '%s\n' "$*" | sed -E '1s|.*-f body=||')"
+      python3 - "$f" "$body" <<'PY'
+import json, os, sys, datetime
+f, body = sys.argv[1], sys.argv[2]
+cur = json.load(open(f)) if os.path.exists(f) else []
+cur.append({"body": body, "created_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
+json.dump(cur, open(f, "w"))
+PY
+      echo '{}'
+    else
+      cat "$f" 2>/dev/null || echo '[]'
+    fi ;;
   *issues\?labels=aviso\&state=open*)
     etag="$(cat "$FAKE/etag-aviso" 2>/dev/null || echo '"a0"')"
     if printf '%s' "$*" | grep -qF "If-None-Match: $etag"; then
@@ -151,7 +167,7 @@ hasnt "el registro no contiene credenciales" "$(cat "$TMP/alertas/okos-alertas.l
 echo "Avisos (trabajo olvidado)"
 set_etag f1; set_issues
 set_etag_aviso a1; set_avisos "$(issue 201 'PR 4511 without movement for 9 days' "$SINCE" 'x')" "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')"
-L="Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+L="Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra): #201, #202"
 out="$(prompt s5 'OKOS')"
 has "un aviso abierto llega como una línea con sus números" "$out" "$L"
 hasnt "el título del aviso no se copia (solo números)" "$out" "without movement"
@@ -162,19 +178,20 @@ check "y de nuevo (herramienta)" "$(tool s5)" ""
 before_a="$(avisos_calls)"; before_l="$(alertas_calls)"; tool s5 >/dev/null
 check "cada turno hace una consulta por etiqueta aunque no inyecte" "$(( $(avisos_calls) - before_a )) $(( $(alertas_calls) - before_l ))" "1 1"
 grep 'issues?labels=aviso' "$TMP/llamadas.log" | tail -1 | grep -qF 'If-None-Match: "a1"' && ok "la consulta de avisos lleva su propio If-None-Match" || no "falta If-None-Match en avisos"
-has "otra sesión recibe la línea en su primer turno" "$(prompt s6 'OKOS')" "$L"
+out="$(prompt s6 'OKOS')"
+hasnt "otra sesión no recibe los avisos que ya tomó s5" "$out" "Avisos abiertos"
 check "y después nada" "$(tool s6)" ""
 echo "  cambia el conjunto: llega la línea nueva, una vez"
 set_etag_aviso a2; set_avisos "$(issue 201 'PR 4511 without movement for 9 days' "$SINCE" 'x')" "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')" "$(issue 203 'Nightly failed' "$SINCE" 'x')"
-check "se abre un aviso: línea con los tres" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202, #203"
+check "se abre un aviso: línea con los tres" "$(tool s5)" "Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra): #201, #202, #203"
 check "el mismo conjunto: nada" "$(tool s5)" ""
 set_etag_aviso a3; set_avisos "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')"
-check "se cierran dos: línea con el que queda" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #202"
+check "se cierran dos: línea con el que queda" "$(tool s5)" "Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra): #202"
 check "y después nada" "$(tool s5)" ""
 set_etag_aviso a4; set_avisos
 check "se cierra el último: no llega nada (sin avisos no se agrega)" "$(tool s5)" ""
 set_etag_aviso a5; set_avisos "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')"
-check "reaparece el mismo número tras quedar vacío: llega otra vez" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #202"
+check "reaparece el mismo número tras quedar vacío: llega otra vez" "$(tool s5)" "Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra): #202"
 echo "  alerta y aviso juntos, separados"
 set_etag f2; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")"
 out="$(tool s5)"
@@ -183,17 +200,56 @@ hasnt "los avisos no cambiaron: su línea no se repite" "$out" "Avisos abiertos"
 check "después, nada" "$(tool s5)" ""
 set_etag_aviso a6; set_avisos "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')" "$(issue 204 'Stale PR' "$SINCE" 'x')"
 out="$(tool s5)"
-has "cambian los avisos: su línea" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #202, #204"
+has "cambian los avisos: su línea" "$out" "Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra): #202, #204"
 hasnt "y la de alertas no se repite" "$out" "Alertas ya mostradas"
 echo "  una consulta que falla no apaga la otra"
 set_etag_aviso a7; set_avisos "$(issue 205 'Another stale PR' "$SINCE" 'x')"; set_etag f4; printf 'basura' > "$TMP/issues.json"
-check "alertas ilegibles: los avisos llegan igual" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #205"
+check "alertas ilegibles: los avisos llegan igual" "$(tool s5)" "Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra): #205"
 set_etag f5; set_issues; set_etag_aviso a8; printf 'basura' > "$TMP/avisos.json"
 check "avisos ilegibles: nada y el estado no se pisa" "$(tool s5)" ""
 set_etag_aviso a9; set_avisos "$(issue 205 'Another stale PR' "$SINCE" 'x')"
 check "al volver el mismo conjunto de antes de la falla: nada" "$(tool s5)" ""
 t0=$(date +%s%N); tool s5 >/dev/null; t1=$(date +%s%N)
 echo "  latencia con el gh simulado, dos consultas en paralelo: $(( (t1 - t0) / 1000000 )) ms (hook entero)"
+
+echo "Una sola sesión toma cada aviso"
+set_etag f6; set_issues; set_etag_aviso b0; set_avisos
+export OKOS_ALERTAS_HOST=h1
+prompt s7 'OKOS' >/dev/null; prompt s8 'OKOS' >/dev/null; prompt s9 'OKOS' >/dev/null
+comment_calls() { grep -c 'issues/[0-9]*/comments' "$TMP/llamadas.log" || true; }
+marcas() { grep -o 'session=[a-z0-9]*' "$TMP/comentarios-$1.json" 2>/dev/null | tr '\n' ' '; }
+set_etag_aviso b1; set_avisos "$(issue 301 'Branch y has commits and no PR' "$SINCE" 'x')"
+O="Avisos abiertos a cargo de esta sesión (trabajo olvidado, no urgentes; esta sesión los resuelve y los cierra)"
+out="$(tool s7)"
+has "la primera sesión que lo ve lo toma y le llega la línea" "$out" "$O: #301"
+has "la línea dice que los resuelve y cierra esa sesión" "$out" "los resuelve y los cierra"
+check "queda una sola marca, con su sesión" "$(marcas 301)" "session=s7 "
+check "la segunda sesión no recibe el aviso" "$(tool s8)" ""
+check "ni la tercera" "$(tool s9)" ""
+c0="$(comment_calls)"
+tool s7 >/dev/null; tool s8 >/dev/null; tool s9 >/dev/null; prompt s8 'más' >/dev/null; tool s7 >/dev/null
+check "sin cambios no hay ninguna solicitud de comentarios más" "$(( $(comment_calls) - c0 ))" "0"
+echo "  la dueña termina: otra lo toma"
+rm "$TMP/arranque/sesiones/s7"
+out="$(tool s8)"
+has "al faltar el archivo de la sesión, la segunda lo toma" "$out" "$O: #301"
+check "la marca nueva se agrega después de la primera" "$(marcas 301)" "session=s7 session=s8 "
+check "la tercera sigue sin verlo" "$(tool s9)" ""
+echo "  la dueña lleva 24 h sin actividad: otra lo toma"
+touch -d '2 days ago' "$TMP/arranque/sesiones/s8"
+has "una sesión inactiva más de 24 h pierde el aviso" "$(tool s9)" "$O: #301"
+check "la tercera marca" "$(marcas 301)" "session=s7 session=s8 session=s9 "
+echo "  sesiones de otra máquina"
+fresh="$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)"; old="$(date -u -d '-30 hours' +%Y-%m-%dT%H:%M:%SZ)"
+printf '[{"body":"<!-- okos-aviso-taken session=zz host=otra-maquina -->","created_at":"%s"}]' "$fresh" > "$TMP/comentarios-302.json"
+printf '[{"body":"<!-- okos-aviso-taken session=yy host=otra-maquina -->","created_at":"%s"}]' "$old" > "$TMP/comentarios-303.json"
+set_etag_aviso b2; set_avisos "$(issue 301 'x' "$SINCE" 'x')" "$(issue 302 'y' "$SINCE" 'x')" "$(issue 303 'z' "$SINCE" 'x')"
+check "toma el de marca vieja de otra máquina y no el de marca reciente" "$(tool s9)" "$O: #301, #303"
+echo "  una aviso cerrado deja de leerse"
+set_etag_aviso b3; set_avisos
+tool s9 >/dev/null
+[ -f "$TMP/alertas/owners/301.json" ] && no "el caché de un aviso cerrado se conserva" || ok "el caché de un aviso cerrado se borra"
+unset OKOS_ALERTAS_HOST
 
 echo; printf '%d pasaron, %d fallaron\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
