@@ -371,3 +371,11 @@ Forty end to end cases against a throwaway `HOME`: routing by path, by subfolder
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+**Efficiency question.** A session that is waiting is asked «¿Estás trabajando de la forma más eficiente? Justifícalo», with three
+concrete questions: what does not depend on what it waits for, what is queued one by one and can go together, and which step can
+be tested now with a hand-made output of the previous one. It is asked when a result or another session wakes the session and its
+previous turn launched nothing new, once per stretch of waiting (a message from Martín, a compaction or a new launch opens a new
+stretch), and after every compaction. It reads the transcript, judges no text and blocks nothing. Martín asked for it on
+2026-12-13. Switch: `~/.config/claude-account-router/efficiency-question` (session ids, or `*`; on for every session since that
+day; remove the file to turn it off). Code in `lib/efficiency_guard.py`, tests in `tests/test-efficiency-question.sh`.

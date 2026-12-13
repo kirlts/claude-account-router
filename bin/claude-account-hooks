@@ -454,6 +454,15 @@ def run(event):
                 capacity_context.append(o)
         except Exception:
             pass
+    if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):
+        try:  # the efficiency question: a session that is waiting, or has just compacted, is asked to justify how it works
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import efficiency_guard
+            e = efficiency_guard.question_context(event)
+            if e:
+                capacity_context.append(e)
+        except Exception:
+            pass
     if event.get("hook_event_name") == "PostToolUse":
         try:  # the same background command launched a third time without ever ending well: told to split it
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
