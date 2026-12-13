@@ -68,6 +68,21 @@ expect 2 "detrás de timeout"                               "$F" "timeout 60 git
 expect 2 "tras un pipe o ;"                                "$F" "echo ok; git push origin main | tail -1"
 expect 2 "heredoc que alimenta a bash"                     "$F" $'bash <<EOF\ngit push origin main\nEOF'
 
+echo "git commit sobre la rama main de conversio-connect: se rechaza"
+expect 2 "git commit en la rama main"                       "$M" "git commit -m x"
+expect 2 "git commit -am"                                  "$M" "git commit -am 'x'"
+expect 2 "git commit --amend"                              "$M" "git commit --amend --no-edit"
+expect 2 "git -C hacia el clon en main"                    "$N" "git -C $M commit -m x"
+expect 2 "cd al clon en main y commit"                     "$N" "cd $M && git add -A && git commit -m x"
+expect 2 "commit en bash -c"                               "$M" "bash -c 'git commit -m x'"
+expect 0 "git commit en una rama de trabajo"               "$F" "git commit -m x"
+expect 0 "git commit en main de otro repositorio"          "$O" "git commit -m x"
+expect 0 "git commit fuera de un repositorio"              "$N" "git commit -m x"
+expect 0 "crear la rama y luego commit, desde main"        "$M" "git checkout -b work && git commit -m x"
+expect 0 "git switch -c y commit"                          "$M" "git switch -c work && git commit -m x"
+expect 0 "git add en main"                                 "$M" "git add -A"
+expect 0 "el texto de commit en un echo"                   "$M" "echo 'git commit -m x'"
+
 echo "git push que no toca main: se permite"
 expect 0 "rama de trabajo"                                 "$F" "git push -u origin feature"
 expect 0 "HEAD desde una rama de trabajo"                  "$F" "git push origin HEAD"

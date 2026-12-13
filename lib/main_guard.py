@@ -4,6 +4,7 @@ Plan de despliegue, decisión 25, candado 1: main no tiene protección de rama (
 nada entra a main salvo el controlador de la línea de publicación. Se rechaza, en toda cuenta y carpeta:
 
   git push ... main | HEAD:main | refs/heads/main | +main | un push sin destino desde la rama main | --all | --mirror
+  git commit mientras la rama actual de un clon o worktree de conversio-connect es main
   gh pr merge (con --auto, --squash...) | gh api .../pulls/N/merge | .../merges | graphql mergePullRequest
   curl / wget a esas rutas de api.github.com | .../git/refs/heads/main con un método que escribe
 
@@ -297,7 +298,7 @@ def _api_reason(text_args, directory, in_repo_hint=None):
     return None
 
 
-def _segment_reason(words, directory, depth):
+def _segment_reason(words, directory, depth, state):
     w = _strip_prefix(words)
     if not w:
         return None, directory
@@ -316,6 +317,11 @@ def _segment_reason(words, directory, depth):
                 k += 1
         if k < len(rest) and rest[k] == "push":
             return _git_push(rest[k + 1:], d), directory
+        if k < len(rest) and rest[k] in ("checkout", "switch"):
+            state["switched"] = True  # a later commit in this command may land on another branch
+        if k < len(rest) and rest[k] == "commit" and not state.get("switched"):
+            if _in_repo(d) and _current_branch(d) == "main":
+                return "git commit on the main branch of conversio-connect (work happens on a branch, never on main)", directory
         return None, directory
     if cmd == "gh":
         pos = [a for a in rest if not a.startswith("-")]
@@ -389,8 +395,9 @@ def _reason(command, directory, depth=0):
         sub = _reason(m.group(1) or m.group(2), directory, depth + 1)
         if sub:
             return sub
+    state = {}
     for words, bodies in split_segments(command):
-        reason, directory = _segment_reason(words, directory, depth)
+        reason, directory = _segment_reason(words, directory, depth, state)
         if reason:
             return reason
         stripped = _strip_prefix(words)
