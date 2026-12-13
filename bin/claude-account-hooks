@@ -327,6 +327,16 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+        # Nothing pushes to main of conversio-connect or merges a PR by hand (plan, decision 25, lock 1).
+        # Off until the file ~/.config/claude-account-router/main-lock exists.
+        try:
+            import main_guard
+            status, message = main_guard.refuse(event)
+        except Exception:  # a broken guard must not block unrelated work
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
         # Commands that send test mail wait while a shared service is at or over 80 % of its quota.
         try:
             import quota
