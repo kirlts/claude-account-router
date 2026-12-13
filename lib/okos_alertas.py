@@ -224,7 +224,10 @@ def _prune_sessions():
 
 def render(issues, shown):
     new = [i for i in issues if i["number"] not in shown]
-    old = [i for i in issues if i["number"] in shown]
+    # The repeat line only appears when the set of open alerts differs from the last injection to this
+    # session (a new one, or one that closed); an identical result adds nothing.
+    changed = {i["number"] for i in issues} != set(shown)
+    old = [i for i in issues if i["number"] in shown] if changed else []
     out = []
     for i in new:
         title = " ".join(i["title"].split())[:TITLE_MAX]

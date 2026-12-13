@@ -85,17 +85,17 @@ has "comando de diagnóstico del cuerpo" "$out" "bash scripts/release/diagnose.s
 hasnt "no copia el comando de arreglo" "$out" "Fix command"
 out="$(tool s1)"
 hasnt "después de una herramienta ya no sale completa" "$out" "Release line is stopped"
-check "una línea con el número" "$out" "Alertas ya mostradas y todavía abiertas: #101"
-check "otro mensaje: la misma línea" "$(prompt s1 'más')" "Alertas ya mostradas y todavía abiertas: #101"
+check "resultado idéntico al anterior: no llega nada" "$out" ""
+check "otro mensaje con el mismo conjunto: nada" "$(prompt s1 'más')" ""
 
 echo "Cada sesión lleva su propio estado"
 has "otra sesión recibe la alerta completa en su primer mensaje con OKOS" "$(prompt s2 'hablemos de ocos')" "Release line is stopped"
-check "y después, una línea" "$(tool s2)" "Alertas ya mostradas y todavía abiertas: #101"
+check "y después, con el mismo conjunto, nada" "$(tool s2)" ""
 
 echo "ETag y 304"
 before="$(alertas_calls)"
 out="$(tool s1)"
-check "con el mismo ETag la respuesta es 304 y se usa la copia" "$out" "Alertas ya mostradas y todavía abiertas: #101"
+check "con el mismo ETag la respuesta es 304 y no llega nada nuevo" "$out" ""
 grep 'issues?labels' "$TMP/llamadas.log" | tail -1 | grep -qF 'If-None-Match: "e1"' && ok "la consulta lleva If-None-Match con el ETag guardado" || no "falta If-None-Match"
 check "cada mensaje y cada herramienta consulta (no hay caché de tiempo)" "$(( $(alertas_calls) - before ))" "1"
 set_etag e2; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")" "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
@@ -104,6 +104,12 @@ has "ETag nuevo: la alerta 102 sale completa" "$out" "Queue is blocked"
 has "sin comando en el cuerpo, lo dice" "$out" "el issue no declara comando"
 has "la 101 queda en la línea" "$out" "#101"
 hasnt "la 101 no se repite completa" "$out" "Release line is stopped"
+check "tras mostrar la 102, el mismo conjunto no repite nada" "$(tool s1)" ""
+set_etag e2b; set_issues "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
+check "se cerró la 101: llega la línea con las abiertas ya mostradas" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #102"
+check "y después, nada" "$(tool s1)" ""
+set_etag e2c; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")" "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
+tool s1 >/dev/null
 
 echo "Sin alertas"
 set_etag e3; set_issues
@@ -118,7 +124,7 @@ modo falla
 check "gh falla: nada y el hook termina bien" "$(tool s1)" ""
 evento PostToolUse s1 "" >/dev/null; check "gh falla: código de salida 0" "$?" "0"
 modo ok
-has "tras la falla vuelve a mostrar" "$(tool s1)" "#101"
+check "tras la falla, con el mismo conjunto, sigue sin repetir" "$(tool s1)" ""
 modo lento
 t0=$(date +%s); out="$(OKOS_ALERTAS_TIMEOUT=1 tool s1)"; t1=$(date +%s)
 check "gh lento: nada" "$out" ""
