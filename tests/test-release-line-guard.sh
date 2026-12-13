@@ -31,26 +31,27 @@ git -C "$WORK/cc" worktree add -q -b wt "$WORK/cc-wt" 2>/dev/null
 
 TRANSCRIPT="$WORK/transcript.jsonl"
 HOOKS=""  # set per run: the bin to test
+MAIN="$(git -C "$WORK/cc" symbolic-ref --short HEAD)"
+printf '#!/bin/sh\ncat "%s/ghstate" 2>/dev/null || echo OPEN\n' "$WORK" > "$WORK/gh"; chmod +x "$WORK/gh"
+export RELEASE_LINE_GH="$WORK/gh" RELEASE_LINE_GH_TTL=0
 
 # call <session> <tool> <cwd> <json tool_input>  -> exit code of the hook
+# TR overrides the transcript path, AGENT sets agent_id (a subagent of that session)
 call() {
-  python3 - "$1" "$2" "$3" "$4" "$TRANSCRIPT" <<'PY' | "$HOOKS" run >"$WORK/err" 2>&1
+  python3 - "$1" "$2" "$3" "$4" "${TR:-$TRANSCRIPT}" "${AGENT:-}" <<'PY' | "$HOOKS" run >"$WORK/err" 2>&1
 import json, sys
-s, tool, cwd, inp, tr = sys.argv[1:6]
-print(json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd, "tool_input": json.loads(inp),
-                  "session_id": s, "transcript_path": tr}))
+s, tool, cwd, inp, tr, agent = sys.argv[1:7]
+e = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd, "tool_input": json.loads(inp),
+     "session_id": s, "transcript_path": tr}
+if agent:
+    e["agent_id"] = agent
+print(json.dumps(e))
 PY
   echo $?
 }
-post() {  # <session>: PostToolUse after an allowed call
-  python3 - "$1" <<'PY' | "$HOOKS" run >/dev/null 2>&1
-import json, sys
-print(json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Edit", "cwd": "/", "tool_input": {}, "session_id": sys.argv[1]}))
-PY
-}
-# answer <label>: append the user's structured AskUserQuestion answer to the transcript
+# answer <label> [transcript]: append the user's structured AskUserQuestion answer
 answer() {
-  python3 - "$1" "$TRANSCRIPT" <<'PY'
+  python3 - "$1" "${2:-$TRANSCRIPT}" <<'PY'
 import json, sys, datetime
 label, path = sys.argv[1:3]
 q = "Cambiar release-controller/a.js para corregir el orden de publicacion?"
@@ -64,68 +65,94 @@ PY
 }
 edit() { printf '{"file_path": "%s", "old_string": "a", "new_string": "b"}' "$1"; }
 bash_in() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
-reset() { : > "$TRANSCRIPT"; rm -rf "$RELEASE_LINE_GUARD_DIR"; git -C "$WORK/cc" checkout -q -- . ; git -C "$WORK/cc" clean -qfd; sleep 0.02; }
+reset() {
+  : > "$TRANSCRIPT"; rm -rf "$RELEASE_LINE_GUARD_DIR" "$WORK/proj" "$WORK/ghstate"; unset RELEASE_LINE_GUARD_NOW TR AGENT
+  git -C "$WORK/cc" checkout -q -f "$MAIN"; git -C "$WORK/cc" clean -qfd; sleep 0.02
+}
+CCA="$WORK/cc/release-controller/a.js"
+# approve <session>: refusal, the question, the answer
+approve() { call "$1" Edit "$WORK" "$(edit "$CCA")" >/dev/null; sleep 0.05; answer Aprobar "${2:-}"; sleep 0.05; }
 
 # --- behaviors: each returns 0 when the behavior holds ------------------------------------------
 
 b_blocks_without_approval() {
   reset
-  [ "$(call s1 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")")" = 2 ] || return 1
+  [ "$(call s1 Edit "$WORK" "$(edit "$CCA")")" = 2 ] || return 1
   [ "$(call s1 Write "$WORK" "$(edit "$WORK/cc/scripts/release/new.sh")")" = 2 ] || return 1
   [ "$(call s1 NotebookEdit "$WORK" "{\"notebook_path\": \"$WORK/cc/release-controller/n.ipynb\"}")" = 2 ] || return 1
   grep -q 'AskUserQuestion' "$WORK/err" && grep -q 'Aprobar' "$WORK/err" || return 1
-  # an "Aprobar" given before the refusal does not count
-  reset; answer Aprobar; sleep 0.05
-  [ "$(call s1 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")")" = 2 ]
+  reset; answer Aprobar; sleep 0.05      # an "Aprobar" given before the refusal does not count
+  [ "$(call s1 Edit "$WORK" "$(edit "$CCA")")" = 2 ]
 }
 
-b_passes_with_approval() {
-  reset
-  call s2 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")" >/dev/null
-  sleep 0.05; answer Aprobar; sleep 0.05
-  [ "$(call s2 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")")" = 0 ] || return 1
-  # the worktree too, and a repository cloned over ssh
-  call s2 Edit "$WORK" "$(edit "$WORK/cc-wt/scripts/release/r.sh")" >/dev/null
-  sleep 0.05; answer Aprobar; sleep 0.05
-  [ "$(call s2 Edit "$WORK" "$(edit "$WORK/cc-wt/scripts/release/r.sh")")" = 0 ]
+b_task_scope() {
+  reset; approve s2
+  [ "$(call s2 Edit "$WORK" "$(edit "$CCA")")" = 0 ] || return 1
+  echo two > "$CCA"; echo two >> "$WORK/cc/scripts/release/r.sh"     # the folders change, no new question
+  [ "$(call s2 Write "$WORK" "$(edit "$WORK/cc/release-controller/b.js")")" = 0 ] || return 1
+  [ "$(call s2 Bash "$WORK/cc" "$(bash_in "echo x >> scripts/release/r.sh")")" = 0 ] || return 1
+  [ "$(call s2 Edit "$WORK" "$(edit "$WORK/cc/scripts/release/r.sh")")" = 0 ]
 }
 
 b_rechazar_does_not_pass() {
   reset
-  call s3 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")" >/dev/null
+  call s3 Edit "$WORK" "$(edit "$CCA")" >/dev/null
   sleep 0.05; answer Rechazar; sleep 0.05
-  [ "$(call s3 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")")" = 2 ]
+  [ "$(call s3 Edit "$WORK" "$(edit "$CCA")")" = 2 ]
 }
 
-b_reblocks_after_change() {
-  reset
-  call s4 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")" >/dev/null
-  sleep 0.05; answer Aprobar; sleep 0.05
-  [ "$(call s4 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")")" = 0 ] || return 1
-  echo two > "$WORK/cc/release-controller/a.js"   # the approved edit lands
-  post s4
-  [ "$(call s4 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")")" = 0 ] || return 1   # still the approved work
-  echo three-by-someone-else >> "$WORK/cc/scripts/release/r.sh"                                # not through a call of this session
-  [ "$(call s4 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")")" = 2 ]
+b_other_branch_asks_again() {
+  reset; approve s4
+  [ "$(call s4 Edit "$WORK" "$(edit "$CCA")")" = 0 ] || return 1
+  git -C "$WORK/cc" checkout -q -b other-task
+  [ "$(call s4 Edit "$WORK" "$(edit "$CCA")")" = 2 ] || return 1
+  [ "$(call s4 Edit "$WORK" "$(edit "$WORK/cc-wt/scripts/release/r.sh")")" = 2 ]   # another worktree, its own branch
 }
 
-b_approval_follows_approved_edits() {
-  reset
-  call s5 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")" >/dev/null
-  sleep 0.05; answer Aprobar; sleep 0.05
-  call s5 Edit "$WORK" "$(edit "$WORK/cc/release-controller/a.js")" >/dev/null
-  echo two > "$WORK/cc/release-controller/a.js"; post s5
-  [ "$(call s5 Write "$WORK" "$(edit "$WORK/cc/release-controller/b.js")")" = 0 ]
+b_subagent_inherits() {
+  reset; approve s5
+  AGENT=a1 call s5 Edit "$WORK" "$(edit "$CCA")" | grep -qx 0 || return 1             # same session_id, agent_id set
+  mkdir -p "$WORK/proj/s5/subagents"; : > "$WORK/proj/s5.jsonl"; cp "$TRANSCRIPT" "$WORK/proj/s5.jsonl"
+  TR="$WORK/proj/s5/subagents/agent-a1.jsonl" AGENT=a1 call s5-agent Edit "$WORK" "$(edit "$CCA")" | grep -qx 0 || return 1   # parent from the path
+  # a subagent before any approval is told to report to its parent
+  reset; mkdir -p "$WORK/proj/s5b/subagents"; : > "$WORK/proj/s5b.jsonl"
+  [ "$(TR="$WORK/proj/s5b/subagents/agent-a2.jsonl" AGENT=a2 call s5b Edit "$WORK" "$(edit "$CCA")")" = 2 ] || return 1
+  grep -q 'subagent' "$WORK/err"
+}
+
+b_other_session_blocked() {
+  reset; approve s6
+  [ "$(call s6 Edit "$WORK" "$(edit "$CCA")")" = 0 ] || return 1
+  : > "$WORK/other-transcript.jsonl"
+  [ "$(TR="$WORK/other-transcript.jsonl" call s6-other Edit "$WORK" "$(edit "$CCA")")" = 2 ]
+}
+
+b_approval_expires() {
+  reset; approve s7
+  [ "$(call s7 Edit "$WORK" "$(edit "$CCA")")" = 0 ] || return 1
+  export RELEASE_LINE_GUARD_NOW="$(python3 -c 'import time; print(time.time() + 11 * 3600)')"
+  [ "$(call s7 Edit "$WORK" "$(edit "$CCA")")" = 0 ] || return 1                       # 11 h: still valid
+  export RELEASE_LINE_GUARD_NOW="$(python3 -c 'import time; print(time.time() + 13 * 3600)')"
+  [ "$(call s7 Edit "$WORK" "$(edit "$CCA")")" = 2 ]
+}
+
+b_ends_with_the_pull_request() {
+  reset; approve s8
+  [ "$(call s8 Edit "$WORK" "$(edit "$CCA")")" = 0 ] || return 1
+  echo OPEN > "$WORK/ghstate"
+  [ "$(call s8 Edit "$WORK" "$(edit "$CCA")")" = 0 ] || return 1
+  echo MERGED > "$WORK/ghstate"
+  [ "$(call s8 Edit "$WORK" "$(edit "$CCA")")" = 2 ]
 }
 
 b_ignores_other_repos_and_paths() {
   reset
-  [ "$(call s6 Edit "$WORK" "$(edit "$WORK/other/release-controller/a.js")")" = 0 ] || return 1
-  [ "$(call s6 Edit "$WORK" "$(edit "$WORK/cc/src/x.js")")" = 0 ] || return 1
-  [ "$(call s6 Write "$WORK" "$(edit "$WORK/cc/release-controller-notes.md")")" = 0 ] || return 1
-  [ "$(call s6 Bash "$WORK/other" "$(bash_in "echo x > release-controller/a.js")")" = 0 ] || return 1
-  [ "$(call s6 Bash "$WORK/cc" "$(bash_in "cat release-controller/a.js | grep one > /dev/null; ls scripts/release")")" = 0 ] || return 1
-  [ "$(call s6 Edit "$WORK" "$(edit "/tmp/release-controller/zzz.js")")" = 0 ]
+  [ "$(call s9 Edit "$WORK" "$(edit "$WORK/other/release-controller/a.js")")" = 0 ] || return 1
+  [ "$(call s9 Edit "$WORK" "$(edit "$WORK/cc/src/x.js")")" = 0 ] || return 1
+  [ "$(call s9 Write "$WORK" "$(edit "$WORK/cc/release-controller-notes.md")")" = 0 ] || return 1
+  [ "$(call s9 Bash "$WORK/other" "$(bash_in "echo x > release-controller/a.js")")" = 0 ] || return 1
+  [ "$(call s9 Bash "$WORK/cc" "$(bash_in "cat release-controller/a.js | grep one > /dev/null; ls scripts/release")")" = 0 ] || return 1
+  [ "$(call s9 Edit "$WORK" "$(edit "/tmp/release-controller/zzz.js")")" = 0 ]
 }
 
 b_blocks_shell_writes() {
@@ -135,7 +162,7 @@ b_blocks_shell_writes() {
   while IFS= read -r c; do
     [ -z "$c" ] && continue
     reset
-    [ "$(call s7 Bash "$cc" "$(bash_in "$c")")" = 2 ] || { echo "   not blocked: $c" >&2; return 1; }
+    [ "$(call s10 Bash "$cc" "$(bash_in "$c")")" = 2 ] || { echo "   not blocked: $c" >&2; return 1; }
   done <<EOF
 echo x > release-controller/a.js
 echo x >> scripts/release/r.sh
@@ -152,23 +179,28 @@ bash -c 'echo x > release-controller/a.js'
 touch $cc/release-controller/new.js
 git apply $WORK/p.diff
 EOF
-  [ "$(call s7 Bash "$cc" "$(bash_in "echo hi > src/y.js && sed -i s/one/two/ src/x.js && git status && cp src/x.js /tmp/zz")")" = 0 ]
+  [ "$(call s10 Bash "$cc" "$(bash_in "echo hi > src/y.js && sed -i s/one/two/ src/x.js && git status && cp src/x.js /tmp/zz")")" = 0 ]
 }
 
 # --- running ------------------------------------------------------------------------------------
 
-BEHAVIORS=(b_blocks_without_approval b_passes_with_approval b_rechazar_does_not_pass b_reblocks_after_change
-           b_approval_follows_approved_edits b_ignores_other_repos_and_paths b_blocks_shell_writes)
-LABELS=("blocks a write without approval" "passes with a recorded Aprobar" "Rechazar does not pass"
-        "blocks again after the folders change" "the approval follows the approved edits"
+BEHAVIORS=(b_blocks_without_approval b_task_scope b_rechazar_does_not_pass b_other_branch_asks_again
+           b_subagent_inherits b_other_session_blocked b_approval_expires b_ends_with_the_pull_request
+           b_ignores_other_repos_and_paths b_blocks_shell_writes)
+LABELS=("blocks a write without approval" "one Aprobar covers the task" "Rechazar does not pass"
+        "another branch asks again" "a subagent inherits the approval" "another session is blocked"
+        "the approval expires after 12 hours" "the approval ends with the pull request"
         "ignores other repositories and paths" "blocks shell writes into the folders")
-# one sabotage per behavior: file, sed expression
+# one sabotage per behavior: sed expression on lib/release_line_guard.py
 SAB_FILE=lib/release_line_guard.py
 SAB=('s/^def refuse(event):/def refuse(event):\n    return 0, ""/'
-     's/^def last_approval(transcript_path):/def last_approval(transcript_path):\n    return None/'
+     's/^        if _now() - stored\["answered"\] >= TTL:/        if False:/; s/^    if answered is not None and rec and answered > rec\["ts"\] and/    if False and/'
      's/any(v == APPROVE for v in answers.values())/any(True for v in answers.values())/'
-     's/^def tree_hash(top):/def tree_hash(top):\n    return "x"/'
-     's/^def after(event):/def after(event):\n    return/'
+     's/^    key = top + "\\0" + branch$/    key = top/'
+     's/^    sub = bool(event.get("agent_id"))$/    return str(event.get("session_id") or ""), transcript, bool(event.get("agent_id"))/'
+     's/^    session, transcript, sub = parent_of(event)$/    session, transcript, sub = "shared", str(event.get("transcript_path") or ""), False/'
+     's/^        if _now() - stored\["answered"\] >= TTL:/        if False:/'
+     's/^def pr_ended(top, branch):/def pr_ended(top, branch):\n    return False/'
      's/^def _worktree_of(path):/def _worktree_of(path):\n    return (_git(_existing_ancestor(path), "rev-parse", "--show-toplevel").strip(), True)/'
      's/^def write_targets(command, cwd, depth=0):/def write_targets(command, cwd, depth=0):\n    return []/')
 

@@ -363,13 +363,6 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
-    if event.get("hook_event_name") == "PostToolUse":
-        try:  # the approved change moved the release line's state; the approval follows it
-            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
-            import release_line_guard
-            release_line_guard.after(event)
-        except Exception:
-            pass
     if event.get("hook_event_name") in ("PreToolUse", "Stop") and os.environ.get("EFICIENCIA_GUARD", "1") != "0":
         # An hour from a critical path, a ready step started, and no empty reports to a director.
         try:

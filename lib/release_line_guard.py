@@ -4,22 +4,23 @@ Decision 27 of the deployment specification (2026-12-12): the release line lives
 folders of alanberstein1/conversio-connect (any clone or worktree). A session that hits a problem
 there must not rewrite it in a way Martín cannot follow. Every write into them is refused unless the
 session transcript holds an AskUserQuestion answer from Martín, "Aprobar", given after the last
-refusal this rule issued for that session, and the folders are still in the state the question was
-about. No free text is read: only `toolUseResult.answers`, the structured answer Claude Code records
-as a `"type": "user"` entry.
+refusal this rule issued for that task. No free text is read: only `toolUseResult.answers`, the
+structured answer Claude Code records as a `"type": "user"` entry.
 
-Flow:
-  1. A write is refused. The refusal records (session, worktree, hash of the two folders, time).
-  2. The session asks with AskUserQuestion, options "Aprobar" / "Rechazar", and retries.
-  3. The retry passes if the latest "Aprobar" answer is newer than the last refusal and the hash
-     still equals the one recorded at that refusal. The approval is stored under
-     ~/.cache/claude-tmp/release-line-guard/ keyed by session + worktree, with that hash.
-  4. PostToolUse of a call this rule let through re-records the hash, so the approved work can take
-     several edits; any change made by something else in between changes the hash and asks again.
+Scope (2026-12-12, second version): one "Aprobar" covers a task, not a call. The task is the branch of
+the worktree where the edit happens. The approval is stored under
+~/.cache/claude-tmp/release-line-guard/ keyed by session + worktree + branch and stays valid until
+the branch's pull request is merged or closed, or 12 hours after the answer, whichever is first.
+  * Subagents inherit the approval of the session that launched them. A subagent's hook input
+    carries the parent's session_id and agent_id; its own transcript lives at
+    <project>/<parent session id>/subagents/agent-<id>.jsonl. Either form maps to the parent session,
+    whose transcript is where the answer is read. A subagent cannot ask: its refusal tells it to
+    report to the parent session, which asks.
+  * Another session, or another branch of the same worktree, has no approval and asks again.
 
-The hash is over the content of every file of the two folders in the working tree (tracked and
-untracked, ignored files left out), so a commit of the same content keeps the approval and a
-checkout of other content does not.
+Flow: a write is refused and the refusal is recorded (session, worktree, branch, time); the session
+asks with AskUserQuestion ("Aprobar" / "Rechazar"); the retry passes when the latest "Aprobar" answer
+is newer than that refusal, and from then on the stored approval lets the task's calls through.
 
 Covered: Edit, Write, MultiEdit, NotebookEdit on a path inside the folders. Bash: `>`, `>>`, `>|`
 redirections, tee, sed -i, cp, mv, install, ln, rsync, rm, rmdir, mkdir, touch, truncate, chmod,
@@ -31,9 +32,9 @@ that change the folders as a side effect. The CI-side notice of the specificatio
 that way.
 
 Fails closed: for a path inside the folders, a missing or unreadable transcript, a git error or any
-exception refuses. Everything else passes, whatever happens inside this module.
+exception refuses. A failure of `gh` while asking whether the pull request ended does not end the
+approval (the 12 hours do). Everything else passes, whatever happens inside this module.
 """
-import hashlib
 import json
 import os
 import re
@@ -58,7 +59,7 @@ def state_dir():
 MESSAGE = (
     "Blocked: {what} changes the release line ({dirs} in {worktree}). A change there needs Martín's "
     "approval in this conversation.\n"
-    "Do this now: call AskUserQuestion with the options \"Aprobar\" and \"Rechazar\" (those exact labels). "
+    "Do this now (the parent session, not a subagent): call AskUserQuestion with the options \"Aprobar\" and \"Rechazar\" (those exact labels). "
     "The question states what changes in the release line and why, and quotes Martín's own earlier "
     "message if he already asked for it. Then retry this call. Do not paraphrase the options and do not "
     "ask in plain text: only the structured answer \"Aprobar\" counts.\n"
@@ -128,22 +129,53 @@ def _abs(token, cwd):
     return os.path.normpath(os.path.join(real, tail)) if tail else real
 
 
-# --- the state of the two folders --------------------------------------------------------------
+# --- the task: branch, pull request, parents of subagents -------------------------------------
 
-def tree_hash(top):
-    files = _git(top, "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", *DIRS).split("\0")
-    h = hashlib.sha256()
-    for f in sorted(set(x for x in files if x)):
-        full = os.path.join(top, f)
-        try:
-            data = open(full, "rb").read() if os.path.isfile(full) and not os.path.islink(full) else (
-                os.readlink(full).encode() if os.path.islink(full) else None)
-        except OSError:
-            data = None
-        if data is None:
-            continue  # deleted in the working tree
-        h.update(f.encode() + b"\0" + hashlib.sha256(data).digest())
-    return h.hexdigest()
+TTL = 12 * 3600
+
+
+def branch_of(top):
+    p = subprocess.run(["git", "-C", top, "symbolic-ref", "--short", "-q", "HEAD"], capture_output=True,
+                       text=True, timeout=10, env=ENV)
+    return p.stdout.strip() or "(detached)"
+
+
+def pr_ended(top, branch):
+    """True when the branch has pull requests and none is open. Cached; a gh failure says False."""
+    if branch == "(detached)":
+        return False
+    ttl = float(os.environ.get("RELEASE_LINE_GH_TTL", "60"))
+    cache = _load("gh", "prs", {})
+    key = top + "\0" + branch
+    hit = cache.get(key)
+    if hit and _now() - hit["ts"] < ttl:
+        return hit["ended"]
+    ended = False
+    try:
+        gh = os.environ.get("RELEASE_LINE_GH") or "gh"
+        p = subprocess.run([gh, "pr", "list", "--head", branch, "--state", "all", "--json", "state",
+                            "-q", ".[].state"], cwd=top, capture_output=True, text=True, timeout=8, env=ENV)
+        if p.returncode == 0:
+            states = set(p.stdout.split())
+            ended = bool(states) and "OPEN" not in states and bool(states & {"MERGED", "CLOSED"})
+    except (OSError, subprocess.SubprocessError):
+        ended = False
+    cache[key] = {"ts": _now(), "ended": ended}
+    _save("gh", "prs", cache)
+    return ended
+
+
+def parent_of(event):
+    """(session id, transcript path, is_subagent) of the session that owns the approval."""
+    session = str(event.get("session_id") or "")
+    transcript = event.get("transcript_path") if isinstance(event.get("transcript_path"), str) else ""
+    sub = bool(event.get("agent_id"))
+    m = re.search(r"^(.*)/([^/]+)/subagents/[^/]+\.jsonl$", transcript)
+    if m:
+        sub = True
+        session = m.group(2)
+        transcript = os.path.join(m.group(1), session + ".jsonl")
+    return session, transcript, sub
 
 
 # --- state files -------------------------------------------------------------------------------
@@ -169,7 +201,8 @@ def _save(session, name, data):
 
 
 def _now():
-    return datetime.now(timezone.utc).timestamp()
+    fake = os.environ.get("RELEASE_LINE_GUARD_NOW")  # tests only
+    return float(fake) if fake else datetime.now(timezone.utc).timestamp()
 
 
 def _ts(text):
@@ -431,54 +464,38 @@ def refuse(event):
 
 
 def _decide(event, top, what):
-    session = str(event.get("session_id") or "")
-    current = tree_hash(top)
+    session, transcript, sub = parent_of(event)
+    branch = branch_of(top)
+    key = top + "\0" + branch
+    scope = "branch %s of %s" % (branch, top)
     approvals = _load(session, "approvals", {})
-    denials = _load(session, "denials", {"last": 0, "by_worktree": {}})
-    stored = approvals.get(top)
-    if stored and stored.get("hash") == current:
-        _save(session, "inflight", {"worktree": top, "ts": _now()})
-        return 0, ""
-    transcript = event.get("transcript_path")
-    why = "First refusal for this state of the folders."
-    answered = None
-    if isinstance(transcript, str) and transcript:
-        answered = last_approval(transcript)
-    else:
-        why = "The hook input has no transcript_path, so no approval can be found."
-    rec = denials["by_worktree"].get(top)
-    if answered is not None and rec and answered > denials["last"]:
-        if rec["hash"] == current:
-            approvals[top] = {"hash": current, "answered": answered}
-            _save(session, "approvals", approvals)
-            _save(session, "inflight", {"worktree": top, "ts": _now()})
+    denials = _load(session, "denials", {})
+    stored = approvals.get(key)
+    why = "No approval yet for this task (%s)." % scope
+    if stored:
+        if _now() - stored["answered"] >= TTL:
+            why = "The approval for %s is older than 12 hours; ask again." % scope
+            del approvals[key]
+        elif pr_ended(top, branch):
+            why = "The pull request of %s was merged or closed; ask again." % scope
+            del approvals[key]
+        else:
             return 0, ""
-        why = "The folders changed after the approval was requested; ask again."
-    elif answered is not None and rec and stored:
-        why = "The folders changed since the last approval; ask again."
-    elif answered is not None and rec:
-        why = "The last \"Aprobar\" answer is older than the last refusal; ask again."
-    now = _now()
-    denials["last"] = now
-    denials["by_worktree"][top] = {"hash": current, "ts": now}
+        _save(session, "approvals", approvals)
+    answered = last_approval(transcript) if transcript else None
+    if not transcript:
+        why = "The hook input has no transcript_path, so no approval can be found."
+    rec = denials.get(key)
+    if answered is not None and rec and answered > rec["ts"] and _now() - answered < TTL and not pr_ended(top, branch):
+        approvals[key] = {"answered": answered}
+        _save(session, "approvals", approvals)
+        return 0, ""
+    if answered is not None and rec and answered <= rec["ts"]:
+        why = "The last \"Aprobar\" answer is older than the last refusal for this task; ask again."
+    denials[key] = {"ts": _now()}
     _save(session, "denials", denials)
-    return 2, MESSAGE.format(what=what, dirs=" and ".join(DIRS), worktree=top, why=why)
-
-
-def after(event):
-    """PostToolUse: the call this rule let through changed the folders; the approval follows its result."""
-    try:
-        if event.get("hook_event_name") != "PostToolUse":
-            return
-        session = str(event.get("session_id") or "")
-        flight = _load(session, "inflight", None)
-        if not flight:
-            return
-        os.remove(_path(session, "inflight"))
-        top = flight["worktree"]
-        approvals = _load(session, "approvals", {})
-        if top in approvals:
-            approvals[top]["hash"] = tree_hash(top)
-            _save(session, "approvals", approvals)
-    except Exception:
-        pass
+    return 2, MESSAGE.format(what=what, dirs=" and ".join(DIRS), worktree=top, why=why + (
+        "\nThis is a subagent: it cannot ask. Stop and report to the parent session that it must ask Martín "
+        "with AskUserQuestion (\"Aprobar\" / \"Rechazar\"); retry once it has." if sub else
+        "\nOne \"Aprobar\" covers the whole task (this branch) for this session and its subagents, "
+        "until the pull request is merged or closed or 12 hours pass."))
