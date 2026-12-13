@@ -337,6 +337,16 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+        # A session that worked a whole context window alone records its end-to-end test before more agents.
+        # Off until ~/.config/claude-account-router/unattended-gate lists the session (or `*`).
+        try:
+            import unattended_guard
+            status, message = unattended_guard.refuse(event)
+        except Exception:  # a broken guard must not block unrelated work
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
         # Commands that send test mail wait while a shared service is at or over 80 % of its quota.
         try:
             import quota
@@ -415,6 +425,15 @@ def run(event):
             q = quota.context()
             if q:
                 capacity_context.append(q)
+        except Exception:
+            pass
+    if event.get("hook_event_name") == "SessionStart":
+        try:  # after a compaction: the session's end-to-end test and its last result
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import unattended_guard
+            u = unattended_guard.context(event)
+            if u:
+                capacity_context.append(u)
         except Exception:
             pass
     if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):
