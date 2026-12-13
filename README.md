@@ -312,6 +312,11 @@ activa okos|ocos
 
 Two `gh api` calls in parallel, 3 s at most, at most once every 10 minutes for the whole machine (`~/.cache/claude-account-router/okos-arranque/cache.json`). The block is capped at 4,000 characters, since Claude Code moves hook context over 10,000 to a file and the other hooks add theirs. On failure the last good copy is used and the block says how old it is; with no copy, a pointer to the entry. Marks are in `sesiones/<session_id>`, removed after 14 days. Without the configuration file nothing happens. `python3 lib/okos_arranque.py` prints the block. `OKOS_ARRANQUE=0` or `touch ~/.config/claude-account-router/no-okos-arranque` switches it off. Covered by `./tests/test-okos-arranque.sh` with a fake `gh`.
 
+
+### Open alerts in a session that named OKOS
+
+`lib/okos_alertas.py` serves only sessions marked by the start-up context above (same detection). On `UserPromptSubmit` and `PostToolUse` it reads `GET /repos/<repo>/issues?labels=alerta&state=open` through `gh api -i` with `If-None-Match`; a 304 answer costs nothing against the API limit. The ETag and body are cached in `~/.cache/claude-tmp/okos-alertas/cache.json`, what each session has seen in `sesiones/<session_id>.json` (removed after 14 days). Each new alert is shown in full (number, title, since when, the command after `Diagnostic` in the issue body); alerts already shown and still open go in one line with their numbers. No open alerts, no failed read, nothing is added. `repo` comes from `okos-arranque.conf`. `OKOS_ALERTAS=0` or `touch ~/.config/claude-account-router/no-okos-alertas` switches it off. Covered by `./tests/test-okos-alertas.sh` with a fake `gh`.
+
 ## Known limits
 
 **A session unit covers launches through the router only.** `claude` typed in a terminal does not go through `claudeProcessWrapper`, and a terminal launch through the router runs directly, because a service cannot own the terminal.
