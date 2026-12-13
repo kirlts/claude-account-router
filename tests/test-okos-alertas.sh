@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the open alerts in a session that named OKOS (lib/okos_alertas.py through claude-account-hooks run):
-# a new alert shown in full once, then one line on EVERY turn (never suppressed when the set is unchanged);
-# issues labeled aviso as one more separate line on every turn, from a second request; the ETag and the 304 path; no alerts, nothing; a failing,
+# a new alert shown in full once, then one line only when the set changed;
+# issues labeled aviso as one more separate line, from a second request, under the same no-repeat rule; the ETag and the 304 path; no alerts, nothing; a failing,
 # slow or missing gh adds nothing and does not break the hook; sessions that never named OKOS are not served.
 #
 #   ./tests/test-okos-alertas.sh
@@ -96,18 +96,17 @@ has "comando de diagnóstico del cuerpo" "$out" "bash scripts/release/diagnose.s
 hasnt "no copia el comando de arreglo" "$out" "Fix command"
 out="$(tool s1)"
 hasnt "después de una herramienta ya no sale completa" "$out" "Release line is stopped"
-check "conjunto idéntico: la línea con su número llega igual, en cada turno" "$out" "Alertas ya mostradas y todavía abiertas: #101"
-check "otro mensaje con el mismo conjunto: la línea otra vez" "$(prompt s1 'más')" "Alertas ya mostradas y todavía abiertas: #101"
-check "y otra herramienta: la línea otra vez" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #101"
+check "resultado idéntico al anterior: no llega nada" "$out" ""
+check "otro mensaje con el mismo conjunto: nada" "$(prompt s1 'más')" ""
 
 echo "Cada sesión lleva su propio estado"
 has "otra sesión recibe la alerta completa en su primer mensaje con OKOS" "$(prompt s2 'hablemos de ocos')" "Release line is stopped"
-check "y después, con el mismo conjunto, la línea" "$(tool s2)" "Alertas ya mostradas y todavía abiertas: #101"
+check "y después, con el mismo conjunto, nada" "$(tool s2)" ""
 
 echo "ETag y 304"
 before="$(alertas_calls)"
 out="$(tool s1)"
-check "con el mismo ETag la respuesta es 304: sin alerta completa nueva, solo la línea" "$out" "Alertas ya mostradas y todavía abiertas: #101"
+check "con el mismo ETag la respuesta es 304 y no llega nada nuevo" "$out" ""
 grep 'issues?labels=alerta' "$TMP/llamadas.log" | tail -1 | grep -qF 'If-None-Match: "e1"' && ok "la consulta lleva If-None-Match con el ETag guardado" || no "falta If-None-Match"
 check "cada mensaje y cada herramienta consulta (no hay caché de tiempo)" "$(( $(alertas_calls) - before ))" "1"
 set_etag e2; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")" "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
@@ -116,10 +115,10 @@ has "ETag nuevo: la alerta 102 sale completa" "$out" "Queue is blocked"
 has "sin comando en el cuerpo, lo dice" "$out" "el issue no declara comando"
 has "la 101 queda en la línea" "$out" "#101"
 hasnt "la 101 no se repite completa" "$out" "Release line is stopped"
-check "tras mostrar la 102, el mismo conjunto repite solo la línea con los dos números" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #101, #102"
+check "tras mostrar la 102, el mismo conjunto no repite nada" "$(tool s1)" ""
 set_etag e2b; set_issues "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
 check "se cerró la 101: llega la línea con las abiertas ya mostradas" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #102"
-check "y después, la línea otra vez" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #102"
+check "y después, nada" "$(tool s1)" ""
 set_etag e2c; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")" "$(issue 102 'Queue is blocked' "$SINCE" 'No command here')"
 tool s1 >/dev/null
 
@@ -136,7 +135,7 @@ modo falla
 check "gh falla: nada y el hook termina bien" "$(tool s1)" ""
 evento PostToolUse s1 "" >/dev/null; check "gh falla: código de salida 0" "$?" "0"
 modo ok
-check "tras la falla, con el mismo conjunto, sigue la línea de las ya mostradas" "$(tool s1)" "Alertas ya mostradas y todavía abiertas: #101"
+check "tras la falla, con el mismo conjunto, sigue sin repetir" "$(tool s1)" ""
 modo lento
 t0=$(date +%s); out="$(OKOS_ALERTAS_TIMEOUT=1 tool s1)"; t1=$(date +%s)
 check "gh lento: nada" "$out" ""
@@ -152,35 +151,47 @@ hasnt "el registro no contiene credenciales" "$(cat "$TMP/alertas/okos-alertas.l
 echo "Avisos (trabajo olvidado)"
 set_etag f1; set_issues
 set_etag_aviso a1; set_avisos "$(issue 201 'PR 4511 without movement for 9 days' "$SINCE" 'x')" "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')"
+L="Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
 out="$(prompt s5 'OKOS')"
-has "un aviso abierto llega como línea con sus números" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+has "un aviso abierto llega como una línea con sus números" "$out" "$L"
 hasnt "el título del aviso no se copia (solo números)" "$out" "without movement"
 hasnt "sin alertas no aparece la línea de alertas" "$out" "Alertas ya mostradas"
-check "en cada turno, otra vez la misma línea" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
-check "y en el siguiente" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
+check "dos llamadas seguidas con el mismo conjunto: la línea llegó una sola vez (herramienta)" "$(tool s5)" ""
+check "y de nuevo (mensaje)" "$(prompt s5 'más')" ""
+check "y de nuevo (herramienta)" "$(tool s5)" ""
 before_a="$(avisos_calls)"; before_l="$(alertas_calls)"; tool s5 >/dev/null
-check "cada turno hace una consulta por etiqueta" "$(( $(avisos_calls) - before_a )) $(( $(alertas_calls) - before_l ))" "1 1"
+check "cada turno hace una consulta por etiqueta aunque no inyecte" "$(( $(avisos_calls) - before_a )) $(( $(alertas_calls) - before_l ))" "1 1"
 grep 'issues?labels=aviso' "$TMP/llamadas.log" | tail -1 | grep -qF 'If-None-Match: "a1"' && ok "la consulta de avisos lleva su propio If-None-Match" || no "falta If-None-Match en avisos"
+has "otra sesión recibe la línea en su primer turno" "$(prompt s6 'OKOS')" "$L"
+check "y después nada" "$(tool s6)" ""
+echo "  cambia el conjunto: llega la línea nueva, una vez"
+set_etag_aviso a2; set_avisos "$(issue 201 'PR 4511 without movement for 9 days' "$SINCE" 'x')" "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')" "$(issue 203 'Nightly failed' "$SINCE" 'x')"
+check "se abre un aviso: línea con los tres" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202, #203"
+check "el mismo conjunto: nada" "$(tool s5)" ""
+set_etag_aviso a3; set_avisos "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')"
+check "se cierran dos: línea con el que queda" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #202"
+check "y después nada" "$(tool s5)" ""
+set_etag_aviso a4; set_avisos
+check "se cierra el último: no llega nada (sin avisos no se agrega)" "$(tool s5)" ""
+set_etag_aviso a5; set_avisos "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')"
+check "reaparece el mismo número tras quedar vacío: llega otra vez" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #202"
 echo "  alerta y aviso juntos, separados"
 set_etag f2; set_issues "$(issue 101 'Release line is stopped' "$SINCE" "$BODY")"
 out="$(tool s5)"
 has "la alerta nueva sale completa" "$out" "Release line is stopped"
-has "los avisos van en su propia línea" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
-hasnt "los avisos no entran en la línea de alertas" "$(printf '%s' "$out" | grep 'Alerta')" "#201"
+hasnt "los avisos no cambiaron: su línea no se repite" "$out" "Avisos abiertos"
+check "después, nada" "$(tool s5)" ""
+set_etag_aviso a6; set_avisos "$(issue 202 'Branch x has commits and no PR' "$SINCE" 'x')" "$(issue 204 'Stale PR' "$SINCE" 'x')"
 out="$(tool s5)"
-has "después: línea de alertas" "$out" "Alertas ya mostradas y todavía abiertas: #101"
-has "y línea de avisos" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #201, #202"
-set_etag_aviso a2; set_avisos
-check "se cierran los avisos: queda solo la línea de alertas" "$(tool s5)" "Alertas ya mostradas y todavía abiertas: #101"
-set_etag_aviso a3; set_avisos "$(issue 203 'Nightly failed' "$SINCE" 'x')"; set_etag f3; set_issues
-check "solo avisos y sin alertas: solo la línea de avisos" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #203"
+has "cambian los avisos: su línea" "$out" "Avisos abiertos (trabajo olvidado, no urgentes): #202, #204"
+hasnt "y la de alertas no se repite" "$out" "Alertas ya mostradas"
 echo "  una consulta que falla no apaga la otra"
-set_etag_aviso a4; set_avisos "$(issue 204 'Stale PR' "$SINCE" 'x')"; set_etag f4; printf 'basura' > "$TMP/issues.json"
-check "alertas ilegibles: los avisos llegan igual" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #204"
-set_etag f5; set_issues; set_etag_aviso a5; printf 'basura' > "$TMP/avisos.json"
-check "avisos ilegibles y sin alertas: nada" "$(tool s5)" ""
-set_etag_aviso a6; set_avisos
-check "sin alertas ni avisos: nada" "$(tool s5)" ""
+set_etag_aviso a7; set_avisos "$(issue 205 'Another stale PR' "$SINCE" 'x')"; set_etag f4; printf 'basura' > "$TMP/issues.json"
+check "alertas ilegibles: los avisos llegan igual" "$(tool s5)" "Avisos abiertos (trabajo olvidado, no urgentes): #205"
+set_etag f5; set_issues; set_etag_aviso a8; printf 'basura' > "$TMP/avisos.json"
+check "avisos ilegibles: nada y el estado no se pisa" "$(tool s5)" ""
+set_etag_aviso a9; set_avisos "$(issue 205 'Another stale PR' "$SINCE" 'x')"
+check "al volver el mismo conjunto de antes de la falla: nada" "$(tool s5)" ""
 t0=$(date +%s%N); tool s5 >/dev/null; t1=$(date +%s%N)
 echo "  latencia con el gh simulado, dos consultas en paralelo: $(( (t1 - t0) / 1000000 )) ms (hook entero)"
 

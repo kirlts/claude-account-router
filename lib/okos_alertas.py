@@ -7,11 +7,12 @@ that named OKOS) are served; the detection is that module's own session mark, un
   GET /repos/OWNER/NAME/issues?labels=alerta&state=open, through `gh api -i` with If-None-Match. The ETag and the
   body are cached; a 304 answer costs nothing against the API limit and the cached body is used.
   Each alert not yet shown to the session: number, title, since when, diagnostic command from the issue body.
-  Alerts already shown and still open: on EVERY turn, one line with their numbers (agreement of 2026-12-12:
-  an ignored alert never goes quiet; an identical turn is not suppressed).
+  Alerts already shown and still open: one line with their numbers, only when the set of open alerts changed
+  since the last injection to the session; an identical result is not injected.
   Issues labeled `aviso` (forgotten work: open PRs without movement, branches without PR, failed nightly
-  tests; not urgent): a second request, same shape, and one more line with their numbers on every turn, apart
-  from the alerts. GitHub's `labels=a,b` is AND, not OR, and the search API has its own 30 per minute limit and
+  tests; not urgent): a second request, same shape, and one more line with their numbers, apart from the
+  alerts, under the same rule: injected when the set of open avisos changed since the last injection to that
+  session (a new one, or one that closed), silent while identical. GitHub's `labels=a,b` is AND, not OR, and the search API has its own 30 per minute limit and
   no freshness guarantee, so the two labels go in two requests run at the same time (one latency, not two).
   Nothing open under either label: nothing is added.
 
@@ -218,6 +219,19 @@ def _shown(session):
         return set()
 
 
+def _avisos_path(session):
+    return os.path.join(_dir(), "sesiones", re.sub(r"[^A-Za-z0-9_.-]", "_", session) + ".avisos.json")
+
+
+def _avisos_shown(session):
+    """Numbers of the avisos of the last injection to this session, or None when there was none yet."""
+    try:
+        with open(_avisos_path(session), encoding="utf-8") as f:
+            return {int(n) for n in json.load(f)}
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _prune_sessions():
     d = os.path.join(_dir(), "sesiones")
     try:
@@ -238,10 +252,12 @@ def open_both(repo):
         return a.result(), v.result()
 
 
-def render(issues, shown, avisos=None):
+def render(issues, shown, avisos=None, avisos_changed=True):
     new = [i for i in issues or [] if i["number"] not in shown]
-    # Alerts that stay open appear on every turn as one line with their numbers; only the new ones in full.
-    old = [i for i in issues or [] if i["number"] in shown]
+    # The repeat line only appears when the set of open alerts differs from the last injection to this
+    # session (a new one, or one that closed); an identical result adds nothing.
+    changed = {i["number"] for i in issues or []} != set(shown)
+    old = [i for i in issues or [] if i["number"] in shown] if changed else []
     out = []
     for i in new:
         title = " ".join(i["title"].split())[:TITLE_MAX]
@@ -250,7 +266,7 @@ def render(issues, shown, avisos=None):
                    f"  Diagnóstico: {cmd or 'el issue no declara comando'}")
     if old:
         out.append("Alertas ya mostradas y todavía abiertas: " + ", ".join(f"#{i['number']}" for i in old))
-    if avisos:
+    if avisos and avisos_changed:
         out.append("Avisos abiertos (trabajo olvidado, no urgentes): " + ", ".join(f"#{i['number']}" for i in avisos))
     return "\n".join(out)
 
@@ -273,7 +289,16 @@ def context(event):
         if issues is None and avisos is None:
             return None
         shown = _shown(session)
-        text = render(issues, shown, avisos)
+        last_avisos = _avisos_shown(session)
+        now_avisos = {i["number"] for i in avisos or []}
+        # An empty set that was never injected is not a change; any other difference is.
+        avisos_changed = now_avisos != (last_avisos if last_avisos is not None else set())
+        text = render(issues, shown, avisos, avisos_changed)
+        if avisos is not None:
+            try:
+                _write_json(_avisos_path(session), sorted(now_avisos))
+            except OSError as e:
+                _log(f"no se pudo guardar el estado de avisos: {e}")
         if issues is not None:  # a failed alerts read keeps what the session already saw
             try:  # only still-open alerts stay marked: one that closes and reopens shows in full again
                 _write_json(_state_path(session), sorted({i["number"] for i in issues}))
