@@ -454,6 +454,15 @@ def run(event):
                 capacity_context.append(o)
         except Exception:
             pass
+    if event.get("hook_event_name") == "PostToolUse":
+        try:  # the same background command launched a third time without ever ending well: told to split it
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import relaunch_guard
+            n = relaunch_guard.context(event)
+            if n:
+                capacity_context.append(n)
+        except Exception:
+            pass
     if event.get("hook_event_name") in ("UserPromptSubmit", "PostToolUse"):
         try:  # open alerts for a session that named OKOS: checked at each prompt and after each tool call
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
