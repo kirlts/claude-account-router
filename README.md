@@ -379,3 +379,14 @@ previous turn launched nothing new, once per stretch of waiting (a message from 
 stretch), and after every compaction. It reads the transcript, judges no text and blocks nothing. Martín asked for it on
 2026-12-13. Switch: `~/.config/claude-account-router/efficiency-question` (session ids, or `*`; on for every session since that
 day; remove the file to turn it off). Code in `lib/efficiency_guard.py`, tests in `tests/test-efficiency-question.sh`.
+
+## Focus mode
+
+`claude-focus` and `lib/focus_guard.py`. A session turns a plan into executable checks, each tied to a sentence of the person and a section of the plan; he approves the list once and the session works until all are green. State: `~/.local/state/focus/<session id>/state.json` with `INFORME.md` next to it.
+
+| Event | What the hook does |
+|---|---|
+| `UserPromptSubmit`, `SessionStart` | Adds the rows not yet green, the open questions, and a notice when the list differs from the approved one |
+| `Stop` | Refuses the end of the turn while an approved focus has a red row with no declared wait or limit and the turn launched nothing in the background |
+
+`claude-focus` with no arguments prints the latest report. The method is in the skill `focus` (`~/.claude/skills/focus`). Covered by `./tests/test-focus.sh`.

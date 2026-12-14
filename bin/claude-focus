@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Focus mode of a session (see lib/focus_guard.py and the skill `focus`).
+
+    claude-focus                      the report of the most recent focus of any session (what the person reads in the morning)
+    claude-focus on --plan <file>     turn the mode on for this session
+    claude-focus add <id> --titulo T --cmd C --plan "<file, section>" --frase "<literal sentence, who, when>"
+    claude-focus pregunta <id> --texto "<one-line question>" [--titulo T --plan P --frase F]
+                                      a row only the person can judge; on an existing check, marks it as waiting for the answer
+    claude-focus responder <id> --texto "<his answer, literal>"
+    claude-focus run [id ...]         run the checks (all by default), four at a time, and record each result
+    claude-focus aprobar              the person said yes to the list: stamp its fingerprint
+    claude-focus cmd <id> --cmd C --razon R     fix the command of a row (not a change of what was agreed)
+    claude-focus quitar <id> --razon R          remove a row (a change of what was agreed: reported)
+    claude-focus espera <id> --por "<what is running>"      cleared at the next run of the row
+    claude-focus limite <id> --dato "<what was run and what it answered>"
+    claude-focus status [--cambios]
+    claude-focus off --razon R        turn the mode off with rows still red; the reason goes to the report
+    claude-focus retomar <session id> take over the focus of another session (hand-over between accounts)
+
+The session id comes from CLAUDE_CODE_SESSION_ID. State: ~/.local/state/focus/<session id>/state.json, with INFORME.md next to it.
+The mode turns itself off when every check is green and every question is answered.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import focus_guard as g
+
+PARALLEL = int(os.environ.get("FOCUS_PARALLEL", "4"))
+TIMEOUT_S = int(os.environ.get("FOCUS_CHECK_TIMEOUT_S", "900"))
+
+
+def now():
+    return time.strftime("%Y-%m-%d %H:%M")
+
+
+def save(sid, state):
+    p = g.path(sid)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+    with open(os.path.join(os.path.dirname(p), "INFORME.md"), "w", encoding="utf-8") as f:
+        f.write(report(sid, state))
+
+
+def report(sid, state):
+    rows = state.get("rows", [])
+    left = g.pending(state)
+    head = "ENCENDIDO" if state.get("on") else "APAGADO"
+    out = [f"# Focus {head}: {len(rows) - len(left)} de {len(rows)} filas cumplidas", "",
+           f"Plan: {state.get('plan', '')}", f"Sesión: {sid}", f"Encendido: {state.get('started', '')}",
+           f"Lista aprobada: {(state.get('approved') or {}).get('at', 'todavía no')}"]
+    off = state.get("off")
+    if off:
+        out.append(f"Apagado: {off.get('at')} ({off.get('razon')})")
+    if g.contract_changed(state):
+        out.append("**La lista difiere de la aprobada.** Cambios:")
+    for c in state.get("changes", []):
+        out.append(f"- {c.get('at')} {c.get('what')}: {c.get('razon', '')}")
+    asked = [r for r in rows if g.status_of(r) == "asked"]
+    if asked:
+        out += ["", "## Preguntas para Martín"] + [f"- {r['id']}: {r.get('pregunta', '')}" for r in asked]
+    out += ["", "| Fila | Qué comprueba | Estado | De entrada | Frase | Plan |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        st = g.status_of(r)
+        note = r.get("espera") or r.get("limite") or r.get("respuesta") or ""
+        last = r.get("last") or {}
+        cell = g.LABEL[st] + (f" {last.get('at', '')[11:]}" if last else "") + (f": {note}" if note else "")
+        out.append(f"| {r.get('id')} | {r.get('titulo', '')} | {cell} | {r.get('first', '')} | {r.get('frase', '')} | {r.get('plan', '')} |")
+    return "\n".join(out) + "\n"
+
+
+def run_one(row):
+    started = time.time()
+    try:
+        p = subprocess.run(["bash", "-c", row["cmd"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           errors="replace", timeout=TIMEOUT_S)
+        rc, out = p.returncode, p.stdout
+    except subprocess.TimeoutExpired as e:
+        rc, out = 124, (e.stdout or "") + f"\n(timeout {TIMEOUT_S} s)"
+    return {"rc": rc, "at": now(), "s": round(time.time() - started, 1), "tail": (out or "")[-600:]}
+
+
+def find(state, rid):
+    for r in state.get("rows", []):
+        if r.get("id") == rid:
+            return r
+    sys.exit(f"claude-focus: no row {rid}")
+
+
+def latest():
+    best = None
+    try:
+        for d in os.listdir(g.root()):
+            p = os.path.join(g.root(), d, "INFORME.md")
+            if os.path.exists(p) and (best is None or os.path.getmtime(p) > os.path.getmtime(best)):
+                best = p
+    except OSError:
+        pass
+    return best
+
+
+def main(argv):
+    if not argv:
+        p = latest()
+        if not p:
+            print("no focus on record")
+            return 0
+        sys.stdout.write(open(p, encoding="utf-8").read())
+        return 0
+    ap = argparse.ArgumentParser(prog="claude-focus")
+    ap.add_argument("verb")
+    ap.add_argument("ids", nargs="*")
+    for flag in ("plan", "titulo", "cmd", "frase", "texto", "razon", "por", "dato"):
+        ap.add_argument("--" + flag, default="")
+    ap.add_argument("--cambios", action="store_true")
+    a = ap.parse_args(argv)
+    sid = g.sid_of(os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    if not sid:
+        sys.exit("claude-focus: CLAUDE_CODE_SESSION_ID is not set")
+    state = g.load(sid)
+
+    if a.verb == "on":
+        if state and state.get("on"):
+            sys.exit("claude-focus: already on for this session (`claude-focus status`)")
+        if not a.plan or not os.path.exists(os.path.expanduser(a.plan)):
+            sys.exit("claude-focus: --plan must name an existing file; without a plan there is nothing for a row to cite")
+        save(sid, {"on": True, "plan": os.path.abspath(os.path.expanduser(a.plan)), "started": now(), "rows": [], "changes": []})
+        print(f"focus on. State: {g.path(sid)}")
+        return 0
+    if a.verb == "retomar":
+        other = g.load(a.ids[0]) if a.ids else None
+        if not other:
+            sys.exit("claude-focus: no focus under that session id")
+        other.setdefault("changes", []).append({"at": now(), "what": f"taken over from {g.sid_of(a.ids[0])}", "razon": a.razon})
+        save(sid, other)
+        print(report(sid, other))
+        return 0
+    if not state:
+        sys.exit("claude-focus: no focus for this session (`claude-focus on --plan <file>`)")
+    rid = a.ids[0] if a.ids else ""
+
+    if a.verb == "add":
+        if any(r.get("id") == rid for r in state["rows"]) or not rid:
+            sys.exit("claude-focus: the row needs a new id")
+        if not (a.cmd and a.plan and a.frase and a.titulo):
+            sys.exit("claude-focus: a row needs --titulo, --cmd, --plan (file and section) and --frase (the person's literal sentence)")
+        state["rows"].append({"id": rid, "kind": "check", "titulo": a.titulo, "cmd": a.cmd, "plan": a.plan, "frase": a.frase})
+        if state.get("approved"):
+            state["changes"].append({"at": now(), "what": f"row added: {rid}", "razon": a.razon})
+    elif a.verb == "pregunta":
+        if not a.texto:
+            sys.exit("claude-focus: --texto with the one-line question")
+        existing = [r for r in state["rows"] if r.get("id") == rid]
+        if existing:
+            existing[0]["limite"] = "espera la respuesta de Martín: " + a.texto
+            existing[0]["pregunta_abierta"] = a.texto
+        else:
+            if not rid:
+                sys.exit("claude-focus: the question needs an id")
+            state["rows"].append({"id": rid, "kind": "pregunta", "titulo": a.titulo or a.texto, "pregunta": a.texto,
+                                  "plan": a.plan, "frase": a.frase})
+            if state.get("approved"):
+                state["changes"].append({"at": now(), "what": f"question added: {rid}", "razon": a.razon})
+    elif a.verb == "responder":
+        r = find(state, rid)
+        if not a.texto:
+            sys.exit("claude-focus: --texto with his literal answer")
+        if r.get("kind") == "pregunta":
+            r["respuesta"] = a.texto
+        else:
+            r.pop("limite", None)
+            r.pop("pregunta_abierta", None)
+            r.setdefault("respuestas", []).append({"at": now(), "texto": a.texto})
+    elif a.verb == "cmd":
+        r = find(state, rid)
+        if not (a.cmd and a.razon):
+            sys.exit("claude-focus: --cmd and --razon")
+        r.setdefault("cmd_changes", []).append({"at": now(), "antes": r.get("cmd"), "razon": a.razon})
+        r["cmd"] = a.cmd
+        r.pop("last", None)
+    elif a.verb == "quitar":
+        r = find(state, rid)
+        if not a.razon:
+            sys.exit("claude-focus: --razon")
+        state["rows"].remove(r)
+        state["changes"].append({"at": now(), "what": f"row removed: {rid} ({r.get('titulo', '')})", "razon": a.razon})
+    elif a.verb == "espera":
+        find(state, rid)["espera"] = a.por or sys.exit("claude-focus: --por")
+    elif a.verb == "limite":
+        find(state, rid)["limite"] = a.dato or sys.exit("claude-focus: --dato with what was run and what it answered")
+    elif a.verb == "aprobar":
+        if not state["rows"]:
+            sys.exit("claude-focus: no rows to approve")
+        never = [r["id"] for r in state["rows"] if r.get("kind") != "pregunta" and not r.get("last")]
+        if never:
+            sys.exit("claude-focus: run the checks before the approval, so he sees which are red today: " + ", ".join(never))
+        state["approved"] = {"at": now(), "fingerprint": g.fingerprint(state["rows"])}
+        state["changes"] = []
+    elif a.verb == "run":
+        todo = [r for r in state["rows"] if r.get("kind") != "pregunta" and (not a.ids or r.get("id") in a.ids)]
+        with ThreadPoolExecutor(max_workers=max(1, PARALLEL)) as pool:
+            for r, res in zip(todo, pool.map(run_one, todo)):
+                r["last"] = res
+                r.setdefault("first", "verde" if res["rc"] == 0 else "roja")
+                r.pop("espera", None)
+                if res["rc"] == 0:
+                    r.pop("limite", None)
+        if state.get("on") and state.get("approved") and state["rows"] and not g.pending(state):
+            state["on"] = False
+            state["off"] = {"at": now(), "razon": "todas las filas en verde"}
+    elif a.verb == "off":
+        if not a.razon:
+            sys.exit("claude-focus: --razon (it goes to the report the person reads)")
+        state["on"] = False
+        state["off"] = {"at": now(), "razon": a.razon + f"; quedaban {len(g.pending(state))} filas sin cumplir"}
+    elif a.verb == "status":
+        sys.stdout.write(report(sid, state))
+        if a.cambios:
+            for r in state["rows"]:
+                for c in r.get("cmd_changes", []):
+                    print(f"cmd de {r['id']} cambió {c['at']}: {c['razon']}")
+        return 0
+    else:
+        sys.exit(__doc__)
+    save(sid, state)
+    sys.stdout.write(report(sid, state))
+    left = g.pending(state)
+    return 0 if not left else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

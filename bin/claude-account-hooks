@@ -388,6 +388,17 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+    if event.get("hook_event_name") == "Stop":
+        # Focus mode: a session that works alone does not end its turn with a red row and nothing running.
+        try:
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import focus_guard
+            refuse, reason = focus_guard.stop(event)
+        except Exception:  # a broken guard must not block unrelated work
+            refuse, reason = False, ""
+        if refuse:
+            print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
+            return 0
     capacity_context = []
     if event.get("hook_event_name") == "UserPromptSubmit" and os.environ.get("EFICIENCIA_GUARD", "1") != "0":
         try:  # measured capacity of this machine: the model does not know what it did
@@ -434,6 +445,15 @@ def run(event):
             u = unattended_guard.context(event)
             if u:
                 capacity_context.append(u)
+        except Exception:
+            pass
+    if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):
+        try:  # focus mode: the rows still not green, read from the session's state file
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import focus_guard
+            fc = focus_guard.context(event)
+            if fc:
+                capacity_context.append(fc)
         except Exception:
             pass
     if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart"):
