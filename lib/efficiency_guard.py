@@ -85,9 +85,7 @@ QUESTION = (
     "(2) ¿Qué tienes en fila que puede ir junto: varios arreglos en una sola entrega, varias pruebas a la vez, una espera que "
     "puede vigilar un guion de fondo? "
     "(3) ¿Qué paso que espera la salida de otro se puede probar ya con esa salida armada a mano? "
-    "(4) Mientras esperas, ¿qué puedes revisar para asegurar que lo que esperas va según el plan y según la intención "
-    "original del encargo? Relee el encargo con las palabras de Martín y contrasta contra eso el plan, el código y los "
-    "guiones: lo que se ordenó y no se hizo, lo que se agregó sin que él lo dijera, la hora que diste y la que de verdad sale. "
+    "(4) Mientras esperas, ¿qué podrías hacer para asegurar que esto va bien, según lo planeado y según la intención original? "
     "Si alguna da algo, hazlo ahora y no lo anuncies. Si las cuatro dan nada, nombra de qué depende cada cosa pendiente y sigue. "
     "A Martín solo le llega la hora si cambió."
 )
