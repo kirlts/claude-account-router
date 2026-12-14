@@ -54,6 +54,7 @@ quiet "a missing transcript fails open" "$T/none.jsonl"
 jq -nc --arg t "$f" '{hook_event_name:"PreToolUse",tool_name:"Agent",session_id:"s1",transcript_path:$t,tool_input:{prompt:"x"}}' | "$HOOKS" run >/dev/null 2>&1
 [ $? = 0 ] && ok "it never blocks a tool" || no "blocked a tool"
 q=$(jq -nc --arg t "$f" '{hook_event_name:"SessionStart",session_id:"s1",transcript_path:$t,source:"compact",cwd:"/home/kirlts"}' | "$HOOKS" run 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext // ""')
+echo "$q" | grep -q "probablemente estás haciendo algo mal" && ok "it states the premise that something is probably wrong" || no "the premise is missing"
 echo "$q" | grep -q "(4) Mientras esperas" && echo "$q" | grep -q "intención" && ok "it asks what to check against the plan and the original intent" || no "the fourth question is missing"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

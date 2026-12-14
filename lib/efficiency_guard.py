@@ -80,7 +80,8 @@ def ready_context(session):
 
 QUESTION_MARK = "¿ESTÁS TRABAJANDO DE LA FORMA MÁS EFICIENTE?"
 QUESTION = (
-    QUESTION_MARK + " Justifícalo antes de seguir, con hechos de esta sesión. {why} Contesta estas cuatro para ti, no para Martín: "
+    QUESTION_MARK + " La premisa es que probablemente estás haciendo algo mal ahora mismo, aunque no lo creas. "
+    "Autodiagnostícate con hechos de esta sesión antes de seguir. {why} Contesta estas cuatro para ti, no para Martín: "
     "(1) ¿Qué de lo que falta no depende de lo que estás esperando? Eso se lanza en este turno. "
     "(2) ¿Qué tienes en fila que puede ir junto: varios arreglos en una sola entrega, varias pruebas a la vez, una espera que "
     "puede vigilar un guion de fondo? "
