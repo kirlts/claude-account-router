@@ -337,6 +337,15 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+        # No heavy command or new subagent while memory is short: the OOM killer would take VS Code and every session.
+        try:
+            import memory_guard
+            status, message = memory_guard.refuse(event)
+        except Exception:  # a broken guard must not block unrelated work
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
         # While the release line is not stable, no session puts a PR into its queue (drafts are fine).
         # Off until ~/.config/claude-account-router/line-gate exists.
         try:

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""session-keeper: watch memory and bring back Claude sessions that died.
+
+When memory runs out the kernel kills VS Code and every Claude session in it. This loop, run detached so it
+outlives any one session (`claude-session detach session-keeper --max 8h -- session-keeper run`), does two things
+every minute:
+
+1. Memory. It logs MemAvailable and swap to ~/.local/share/session-keeper/memory.log and, below
+   KEEPER_WARN_MB (default 5000), posts a warning to the OKOS board (at most every 10 minutes) so every session
+   sees it before its next heavy command. It never stops or signals a process.
+2. Sessions. Each line of ~/.config/claude-account-router/revive.tsv is
+   `session_id<TAB>config_dir<TAB>cwd<TAB>name<TAB>until_epoch`. A session counts as alive while any process holds
+   a file whose path contains its id (the Claude process keeps its task folder open) or while a unit it started
+   for it is active. Dead in two checks in a row, before `until`, with at least KEEPER_REVIVE_MB (default 6000)
+   available, it is resumed headless with `claude -p --resume <id>` in its own folder and account, in its own
+   systemd unit (so it outlives this loop too), one session per minute. The run's output goes to
+   ~/.local/share/session-keeper/<name>.log. It is retried at most every 15 minutes while it stays dead.
+
+  session-keeper run                      the loop
+  session-keeper add <id> <config> <cwd> <name> <until HH:MM>
+  session-keeper forget <id>
+  session-keeper status                   memory now and each registered session: alive, dead or revived
+"""
+import datetime
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+REG = os.environ.get("KEEPER_REGISTRY") or os.path.join(HOME, ".config", "claude-account-router", "revive.tsv")
+STATE_DIR = os.environ.get("KEEPER_STATE") or os.path.join(HOME, ".local", "share", "session-keeper")
+WARN_MB = int(os.environ.get("KEEPER_WARN_MB") or 5000)
+REVIVE_MB = int(os.environ.get("KEEPER_REVIVE_MB") or 6000)
+CLAUDE = os.environ.get("KEEPER_CLAUDE") or os.path.join(HOME, ".local", "bin", "claude")
+
+PROMPT = (
+    "Esta sesión se cerró sola a las {when} (lo más probable: la máquina se quedó sin memoria y el sistema cerró "
+    "VS Code). La retomó session-keeper sin ventana. Sigue exactamente donde quedaste: corre `claude-focus status` "
+    "y `okos-board read --last 20`, publica en el tablero que volviste (`okos-board post \"volví tras el cierre de "
+    "las {when}\" --kind note --name {name}`) y sigue con tu trabajo. Antes de cada comando pesado mira `free -m`: "
+    "lo que cerró la sesión fue la memoria."
+)
+
+
+def now():
+    return datetime.datetime.now().strftime("%H:%M")
+
+
+def meminfo():
+    vals = {}
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        for line in f:
+            k, v = line.split(":", 1)
+            vals[k] = int(v.split()[0])
+    return vals["MemAvailable"] // 1024, (vals.get("SwapTotal", 0) - vals.get("SwapFree", 0)) // 1024
+
+
+def registry():
+    out = []
+    try:
+        with open(REG, encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) == 5 and not line.startswith("#"):
+                    out.append({"sid": parts[0], "config": parts[1], "cwd": parts[2], "name": parts[3],
+                                "until": float(parts[4])})
+    except OSError:
+        pass
+    return out
+
+
+def holders():
+    """Every session id that appears in a path some process keeps open."""
+    seen = set()
+    for fd in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            seen.add(os.readlink(fd))
+        except OSError:
+            continue
+    return "\n".join(seen)
+
+
+def unit_active(sid):
+    p = subprocess.run(["systemctl", "--user", "list-units", "--state=active", "--no-legend", "--plain",
+                        f"claude-revived-{sid[:8]}-*"], capture_output=True, text=True)
+    return bool(p.stdout.strip())
+
+
+def board(text, kind="warning"):
+    subprocess.run(["okos-board", "post", text, "--kind", kind, "--name", "session-keeper"],
+                   capture_output=True, text=True)
+
+
+def log(name, text):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, name), "a", encoding="utf-8") as f:
+        f.write(text + "\n")
+
+
+def revive(s):
+    stamp = datetime.datetime.now().strftime("%H%M%S")
+    unit = f"claude-revived-{s['sid'][:8]}-{stamp}"
+    out = os.path.join(STATE_DIR, f"{s['name']}.log")
+    prompt = PROMPT.format(when=now(), name=s["name"])
+    cmd = ["systemd-run", "--user", "--unit", unit, "--collect", "-p", "RuntimeMaxSec=4h",
+           f"--working-directory={s['cwd']}", "-E", f"CLAUDE_CONFIG_DIR={s['config']}",
+           "-p", f"StandardOutput=append:{out}", "-p", f"StandardError=append:{out}",
+           CLAUDE, "-p", "--resume", s["sid"], "--permission-mode", "auto", prompt]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    return p.returncode == 0, unit, (p.stderr or p.stdout).strip()[:200]
+
+
+def run():
+    dead_count, last_revive, last_warn = {}, {}, 0.0
+    os.makedirs(STATE_DIR, exist_ok=True)
+    while True:
+        avail, swap = meminfo()
+        log("memory.log", f"{now()} available={avail} swap_used={swap}")
+        if avail < WARN_MB and time.time() - last_warn > 600:
+            board(f"Memoria baja: {avail} MB libres, {swap} MB de swap usados. No lances type checks, builds, "
+                  f"navegadores ni subagentes hasta que suba de {WARN_MB} MB (`free -m`); si se acaba, el sistema "
+                  f"cierra VS Code y todas las sesiones.")
+            last_warn = time.time()
+        open_paths = holders()
+        for s in registry():
+            if time.time() > s["until"]:
+                continue
+            if s["sid"] in open_paths or unit_active(s["sid"]):
+                dead_count[s["sid"]] = 0
+                continue
+            dead_count[s["sid"]] = dead_count.get(s["sid"], 0) + 1
+            if dead_count[s["sid"]] < 2 or time.time() - last_revive.get(s["sid"], 0) < 900:
+                continue
+            if avail < REVIVE_MB:
+                log("keeper.log", f"{now()} {s['name']} dead, waiting for memory ({avail} MB)")
+                continue
+            ok, unit, err = revive(s)
+            last_revive[s["sid"]] = time.time()
+            log("keeper.log", f"{now()} {s['name']} dead, revived={ok} unit={unit} {err}")
+            board(f"La sesión {s['name']} se cerró y session-keeper la retomó sin ventana a las {now()} "
+                  f"(unidad {unit}; salida en ~/.local/share/session-keeper/{s['name']}.log)."
+                  if ok else f"La sesión {s['name']} se cerró y no se pudo retomar: {err}")
+            break  # one revival per minute: each one loads a full Claude process
+        time.sleep(int(os.environ.get("KEEPER_INTERVAL") or 60))
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if argv[0] == "run":
+        run()
+    elif argv[0] == "add" and len(argv) == 6:
+        hh, mm = map(int, argv[5].split(":"))
+        until = datetime.datetime.now().replace(hour=hh, minute=mm, second=0)
+        if until < datetime.datetime.now():
+            until += datetime.timedelta(days=1)
+        rows = [r for r in registry() if r["sid"] != argv[1]]
+        rows.append({"sid": argv[1], "config": argv[2], "cwd": argv[3], "name": argv[4], "until": until.timestamp()})
+        os.makedirs(os.path.dirname(REG), exist_ok=True)
+        with open(REG, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(f"{r['sid']}\t{r['config']}\t{r['cwd']}\t{r['name']}\t{r['until']}\n")
+    elif argv[0] == "forget" and len(argv) == 2:
+        rows = [r for r in registry() if r["sid"] != argv[1]]
+        with open(REG, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(f"{r['sid']}\t{r['config']}\t{r['cwd']}\t{r['name']}\t{r['until']}\n")
+    elif argv[0] == "status":
+        avail, swap = meminfo()
+        print(f"memory: {avail} MB available, swap used {swap} MB")
+        open_paths = holders()
+        for s in registry():
+            state = "alive" if s["sid"] in open_paths else ("revived" if unit_active(s["sid"]) else "dead")
+            until = datetime.datetime.fromtimestamp(s["until"]).strftime("%H:%M")
+            print(f"{s['name']}\t{state}\tuntil {until}\t{s['sid']}")
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

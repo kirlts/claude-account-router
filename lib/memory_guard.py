@@ -1,65 +1,72 @@
-"""Refuses a memory-heavy command while the machine is short of memory.
+"""Memory guard: no session starts a heavy command while the machine is short of memory.
 
-On 2026-12-04 at 00:58 the notebook froze and had to be restarted. Measured in the journal of that
-boot: the batch merge queue was running its full battery (its own unit, capped at 9 GB), six agents
-were working at once, and 8 `npm exec tsc` processes started straight from agents' shells died of
-out-of-memory in four minutes before the kernel OOM killer fired. `npm run type-check` and builds
-already wait for a heavy seat (`scripts/with-heavy-seat.sh` in conversio-connect); a bare `npx tsc`,
-a test battery or a headless browser test does not. Martín: «no puede volver a pasar».
+When memory runs out the kernel's OOM killer picks the biggest process, which on this desktop is VS Code, and
+every Claude session dies with it. Most of the memory at night goes to type checks, builds, browser tests and
+subagents started by sessions. This refuses, in every session, a new one of those while MemAvailable (from
+/proc/meminfo) is under the threshold:
 
-A heavy command runs when the machine has at least MEMORY_GUARD_MIN_GB of available memory (6 by
-default), or when it already goes through the heavy seat. Otherwise it is refused before it starts,
-with the measured number, so the agent waits or routes it through the seat.
+- Bash commands that run a type check, a build, a test runner, a browser or a container build;
+- the Agent tool (a subagent is another full process with its own tools).
 
-Judged from the command text and /proc/meminfo, never by running anything. Fails open.
+It never stops or signals anything that already runs: a signal only goes to a pid the command itself started.
+Thresholds: MEMORY_GUARD_MIN_MB (default 4096) for Bash, MEMORY_GUARD_AGENT_MIN_MB (default 3072) for agents.
+`MEMORY_GUARD=0` or the file ~/.config/claude-account-router/no-memory-guard turns it off.
 """
 import os
 import re
 
+HOME = os.path.expanduser("~")
+CONFIG = os.path.join(HOME, ".config", "claude-account-router")
+
 HEAVY = re.compile(
-    r"(^|[\s;&|(])("
-    r"(npx|bunx|pnpm\s+exec|npm\s+exec)\s+(-y\s+|--yes\s+)?(tsc|vitest|playwright|vite\s+build|jest)\b"
-    r"|tsc\s+(--noEmit|-p|--build|-b)\b"
-    r"|vitest(\s+run)?\b"
-    r"|playwright\s+test\b"
-    r"|vite\s+build\b"
-    r"|npm\s+(run\s+)?(test|build|ci:local|type-check|e2e)\b"
-    r"|deno\s+test\b"
+    r"(^|[\s/;&|(])("
+    r"tsc\b|vite\s+build|vitest|jest\b|playwright|chromium|"
+    r"(npm|pnpm|yarn|bun)\s+(run\s+)?(build|test|typecheck|lint|e2e)|npx\s+(tsc|vite|vitest|playwright|eslint)|"
+    r"deno\s+(test|check|bundle|compile)|docker\s+(build|compose\s+up|buildx)|docker-compose\s+up|"
+    r"cargo\s+(build|test)|pytest|pesado\.sh"
     r")"
 )
-SEAT = re.compile(r"with-heavy-seat\.sh|pesado\.sh|OKOS_HEAVY_SEAT_HELD=1")
+
+MESSAGE = (
+    "Refused by the memory guard: {what} while the machine has {avail} MB available (threshold {min} MB, "
+    "swap used {swap} MB). If memory runs out the kernel kills VS Code and every Claude session with it. "
+    "Wait until memory frees up (`free -m`), or run it later; nothing else was stopped."
+)
 
 
-def available_gb():
-    try:
-        with open("/proc/meminfo") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / 1024 / 1024
-    except OSError:
-        return None
-    return None
+def meminfo(path="/proc/meminfo"):
+    """(available_mb, swap_used_mb)."""
+    vals = {}
+    with open(os.environ.get("MEMORY_GUARD_MEMINFO") or path, encoding="utf-8") as f:
+        for line in f:
+            k, v = line.split(":", 1)
+            vals[k] = int(v.split()[0])
+    return vals["MemAvailable"] // 1024, (vals.get("SwapTotal", 0) - vals.get("SwapFree", 0)) // 1024
+
+
+def _off():
+    return os.environ.get("MEMORY_GUARD") == "0" or os.path.exists(os.path.join(CONFIG, "no-memory-guard"))
 
 
 def refuse(event):
-    if os.environ.get("MEMORY_GUARD", "1") == "0":
+    """(status, message) for a PreToolUse event: 2 when a heavy command would start while memory is short."""
+    if _off():
         return 0, ""
-    if event.get("hook_event_name") != "PreToolUse" or event.get("tool_name") != "Bash":
+    tool = event.get("tool_name") or ""
+    inp = event.get("tool_input") or {}
+    if tool == "Bash":
+        m = HEAVY.search(inp.get("command") or "")
+        if not m:
+            return 0, ""
+        what, minimum = f"`{m.group(2).strip()}`", int(os.environ.get("MEMORY_GUARD_MIN_MB") or 4096)
+    elif tool in ("Agent", "Task"):
+        what, minimum = "a new subagent", int(os.environ.get("MEMORY_GUARD_AGENT_MIN_MB") or 3072)
+    else:
         return 0, ""
-    command = str((event.get("tool_input") or {}).get("command") or "")
-    if not HEAVY.search(command) or SEAT.search(command):
-        return 0, ""
-    avail = available_gb()
     try:
-        minimum = float(os.environ.get("MEMORY_GUARD_MIN_GB", "6"))
-    except ValueError:
-        minimum = 6.0
-    if avail is None or avail >= minimum:
+        avail, swap = meminfo()
+    except (OSError, KeyError, ValueError):
         return 0, ""
-    return 2, (
-        f"Blocked: this machine has {avail:.1f} GB of memory available and a heavy command "
-        f"(type check, build, test battery or browser test) needs at least {minimum:g} GB. "
-        "On 2026-12-04 00:58 the notebook froze from exactly this.\n"
-        "Instead: wait until other heavy work ends (check with `free -g`), or run it through the "
-        "heavy seat: `bash scripts/with-heavy-seat.sh <label> -- <command>` from conversio-connect."
-    )
+    if avail >= minimum:
+        return 0, ""
+    return 2, MESSAGE.format(what=what, avail=avail, min=minimum, swap=swap)
