@@ -290,6 +290,26 @@ label alerta
 
 Nothing to install beyond the hook registration of `claude-account-hooks install`. `python3 lib/alertas.py` prints what a new session would get. `ALERTAS=0` in the hook's environment or `touch ~/.config/claude-account-router/no-alertas` switches it off. Covered by `./tests/test-alertas.sh` with a fake `gh`.
 
+## PR watch
+
+`lib/pr_watch.py`, run by `claude-account-hooks run`, tells a session what the release controller of the platform repository decided about the PRs it opened. The controller merges a PR that is open and not a draft, or sets it aside with a PR comment that starts with `Merge queue: set aside at <sha>.`; nothing else tells the session.
+
+| Event | What the hook does |
+|---|---|
+| `PostToolUse` of Bash | Tracks the PR when the command or its output shows `gh pr create` (with the `/pull/<n>` URL), `gh pr ready <n>` or `gh pr edit <n>`; then reads, at most once per 20 s |
+| `UserPromptSubmit`, `SessionStart` | Reads every tracked PR |
+
+| Read | Source |
+|---|---|
+| State, merged, `merged_at`, draft, head sha, title | `gh api -i repos/R/pulls/N` with `If-None-Match` |
+| Set-aside comment for the current head | `gh api -i repos/R/issues/N/comments` with `If-None-Match`; a comment for an older sha is ignored |
+
+A 304 costs nothing against the API limit. With nothing tracked there is no `gh` call. Each change is told once as context, in Spanish: set aside at a head sha (with the reason text and the order to read the detail first), merged (with the hour), closed without merging. A merged or closed PR is dropped after it is told. State: `~/.cache/claude-tmp/pr-watch/sesiones/<session_id>.json`, log in `pr-watch.log`. No `gh`, no network, a timeout or any error adds nothing.
+
+`claude-pr-wait <n> [<n>...] [--repo owner/repo]` (default `alanberstein1/conversio-connect`) blocks until one PR is merged, closed or set aside at its current head, prints the same line and exits 0 (merged) or 1 (set aside, closed). Run it as a background command so the session is re-invoked when the queue decides. It polls every 20 s, the controller's own tick (`POLL_S = 20` in `release-controller/relctl/controller.py`).
+
+`PR_WATCH=0` or `touch ~/.config/claude-account-router/no-pr-watch` switches the hook off. Covered by `./tests/test-pr-watch.sh` with a fake `gh`.
+
 ## Worktrees already in main
 
 `lib/worktrees_limpieza.py`, started by `claude-account-hooks run` on `SessionStart`, removes the linked worktrees of the clones of the repository named in `~/.config/claude-account-router/worktrees-limpieza.conf` (`repo OWNER/NAME`, optional `raiz <dir>` and `gracia_horas N`) whose branch tip is an ancestor of the clone's local `origin/main`. On 2026-12-12 one clone held 631.
@@ -358,6 +378,7 @@ new path, because the marker lives inside the folder that changed name.
 ./tests/test-alertas.sh
 ./tests/test-okos-arranque.sh
 ./tests/test-worktrees-limpieza.sh
+./tests/test-pr-watch.sh
 ```
 
 `test-session-unit.sh` needs a systemd user manager and reports itself skipped without one. It kills a stand-in session with SIGKILL and counts what is left, including a process that ignores SIGTERM.

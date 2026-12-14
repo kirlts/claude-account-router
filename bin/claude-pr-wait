@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Blocks until one of the PRs is merged, closed, or set aside by the release controller at its current head.
+
+    claude-pr-wait <n> [<n>...] [--repo owner/repo]      default repo: alanberstein1/conversio-connect
+
+Prints the one-line result (the same sentence the session hook would inject) and exits 0 when the PR was merged,
+1 when it was set aside or closed. Run it as a background command of the session, so the session is re-invoked when
+the queue decides. Polls every POLL_S = 20 s, the controller's own tick (release-controller/relctl/controller.py);
+reads carry If-None-Match, so an idle poll is a 304 and costs nothing against the API limit. A failed read is
+retried at the next tick.
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import pr_watch  # noqa: E402
+
+
+def main(argv):
+    repo, numbers, i = pr_watch.DEFAULT_REPO, [], 1
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--repo", "-R") and i + 1 < len(argv):
+            repo, i = argv[i + 1], i + 2
+        elif a.startswith("--repo="):
+            repo, i = a.split("=", 1)[1], i + 1
+        elif a.isdigit():
+            numbers.append(int(a))
+            i += 1
+        else:
+            print(__doc__)
+            return 2
+    if not numbers:
+        print(__doc__)
+        return 2
+    tick = float(os.environ.get("PR_WATCH_POLL_S") or pr_watch.POLL_S)
+    timeout = float(os.environ.get("PR_WATCH_TIMEOUT") or 15)
+    while True:
+        for n in numbers:
+            st = pr_watch.status(repo, n, timeout)
+            if st is None or pr_watch.key_of(st) == "open":
+                continue
+            print(pr_watch.line_of(repo, n, st))
+            return 0 if st["state"] == "merged" else 1
+        time.sleep(tick)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

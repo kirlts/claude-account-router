@@ -501,6 +501,15 @@ def run(event):
                 capacity_context.append(w)
         except Exception:
             pass
+    if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart", "PostToolUse"):
+        try:  # the fate of the PRs this session opened (merged, closed, set aside by the release queue), told once
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import pr_watch
+            w = pr_watch.context(event)
+            if w:
+                capacity_context.append(w)
+        except Exception:
+            pass
     project = os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ""
     _, routes = load_config()
     if not routes:
