@@ -100,6 +100,18 @@ def log(name, text):
         f.write(text + "\n")
 
 
+def idle_min(s):
+    """Minutes since the session's transcript last changed: a live process that writes nothing is waiting for someone."""
+    import glob
+    files = glob.glob(os.path.join(s["config"], "projects", "*", s["sid"] + ".jsonl"))
+    if not files:
+        return None
+    return int((time.time() - max(os.path.getmtime(f) for f in files)) / 60)
+
+
+IDLE_MIN = int(os.environ.get("KEEPER_IDLE_MIN") or 20)
+
+
 def revive(s):
     stamp = datetime.datetime.now().strftime("%H%M%S")
     unit = f"claude-revived-{s['sid'][:8]}-{stamp}"
@@ -114,7 +126,7 @@ def revive(s):
 
 
 def run():
-    dead_count, last_revive, last_warn = {}, {}, 0.0
+    dead_count, last_revive, last_warn, last_idle = {}, {}, 0.0, {}
     os.makedirs(STATE_DIR, exist_ok=True)
     while True:
         avail, swap = meminfo()
@@ -130,6 +142,12 @@ def run():
                 continue
             if s["sid"] in open_paths or unit_active(s["sid"]):
                 dead_count[s["sid"]] = 0
+                idle = idle_min(s)
+                if idle is not None and idle >= IDLE_MIN and time.time() - last_idle.get(s["sid"], 0) > 1800:
+                    board(f"La sesión {s['name']} está abierta pero no escribe nada hace {idle} min: está detenida "
+                          f"esperando a alguien. El coordinador le escribe (SendMessage) o la retoma.")
+                    log("keeper.log", f"{now()} {s['name']} idle {idle} min")
+                    last_idle[s["sid"]] = time.time()
                 continue
             dead_count[s["sid"]] = dead_count.get(s["sid"], 0) + 1
             if dead_count[s["sid"]] < 2 or time.time() - last_revive.get(s["sid"], 0) < 900:
@@ -175,6 +193,9 @@ def main(argv):
         open_paths = holders()
         for s in registry():
             state = "alive" if s["sid"] in open_paths else ("revived" if unit_active(s["sid"]) else "dead")
+            idle = idle_min(s)
+            if state != "dead" and idle is not None and idle >= IDLE_MIN:
+                state += f", IDLE {idle} min"
             until = datetime.datetime.fromtimestamp(s["until"]).strftime("%H:%M")
             print(f"{s['name']}\t{state}\tuntil {until}\t{s['sid']}")
     else:
