@@ -337,6 +337,16 @@ def run(event):
         if status:
             sys.stderr.write(message + "\n")
             return status
+        # While the release line is not stable, no session puts a PR into its queue (drafts are fine).
+        # Off until ~/.config/claude-account-router/line-gate exists.
+        try:
+            import line_gate_guard
+            status, message = line_gate_guard.refuse(event)
+        except Exception:  # a broken guard must not block unrelated work
+            status, message = 0, ""
+        if status:
+            sys.stderr.write(message + "\n")
+            return status
         # A session that worked a whole context window alone records its end-to-end test before more agents.
         # Off until ~/.config/claude-account-router/unattended-gate lists the session (or `*`).
         try:
