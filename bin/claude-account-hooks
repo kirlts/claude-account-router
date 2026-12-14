@@ -512,6 +512,14 @@ def run(event):
         except Exception:
             pass
     if event.get("hook_event_name") in ("UserPromptSubmit", "SessionStart", "PostToolUse"):
+        try:  # what the other OKOS sessions posted on the shared board since this one last looked
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+            import okos_board
+            b = okos_board.context(event)
+            if b:
+                capacity_context.append(b)
+        except Exception:
+            pass
         try:  # the fate of the PRs this session opened (merged, closed, set aside by the release queue), told once
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
             import pr_watch

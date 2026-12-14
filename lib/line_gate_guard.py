@@ -3,7 +3,7 @@
 A PR enters the controller's queue when it is open and not a draft. While the line still restarts tests
 (a merge, an `urgent` label or a new head re-arms the others) and drops healthy PRs as red (full disk, a
 retired guard that fails under load), every PR a session opens costs every other PR a full retest and can
-come back red for nothing. So while ~/.local/share/linea/segura-para-prs.sh exits non-zero this refuses,
+come back red for nothing. So while ~/.local/share/linea/release-line-safe-for-prs.sh exits non-zero this refuses,
 for conversio-connect only:
 
 - `gh pr create` without --draft
@@ -28,7 +28,7 @@ MESSAGE = (
     "Refused by the line gate: {what}. The release line of conversio-connect is not stable yet "
     "({why}); a PR in the queue now restarts the tests of every other PR and can be set aside as red without "
     "a fault of its own. Open it as a draft (`gh pr create --draft ...`): the work is pushed and nothing waits on "
-    "you. Put it in the queue with `gh pr ready <n>` once `~/.local/share/linea/segura-para-prs.sh` exits 0. "
+    "you. Put it in the queue with `gh pr ready <n>` once `~/.local/share/linea/release-line-safe-for-prs.sh` exits 0. "
     "Sessions that repair the line itself go in {allow}."
 )
 
@@ -42,7 +42,7 @@ def _allow_file():
 
 
 def _script():
-    return os.environ.get("LINE_GATE_SCRIPT") or os.path.join(HOME, ".local", "share", "linea", "segura-para-prs.sh")
+    return os.environ.get("LINE_GATE_SCRIPT") or os.path.join(HOME, ".local", "share", "linea", "release-line-safe-for-prs.sh")
 
 
 def _cache_path():
@@ -159,6 +159,6 @@ def refuse(event):
         stable, why = _stable()
         if stable:
             return 0, ""
-        return 2, MESSAGE.format(what=what, why=why or "segura-para-prs.sh exits non-zero", allow=_allow_file())
+        return 2, MESSAGE.format(what=what, why=why or "release-line-safe-for-prs.sh exits non-zero", allow=_allow_file())
     except Exception:
         return 0, ""

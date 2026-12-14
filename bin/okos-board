@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""okos-board: the shared board of the OKOS sessions.
+
+  okos-board post "<text>" [--kind doing|needs|done|warning|note] [--name "<session name>"]
+  okos-board read [--last N]
+  okos-board who            last entry of each session
+
+Every OKOS session sees, injected by the hook, what the others posted since it last looked.
+Post when you start something that touches production, the release queue or another session's area,
+when you need something from another session, and when you finish it.
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import okos_board  # noqa: E402
+
+
+def main():
+    p = argparse.ArgumentParser(prog="okos-board")
+    p.add_argument("verb", choices=["post", "read", "who"])
+    p.add_argument("text", nargs="?")
+    p.add_argument("--kind", default="note")
+    p.add_argument("--name", default=os.environ.get("OKOS_SESSION_NAME", ""))
+    p.add_argument("--last", type=int, default=40)
+    a = p.parse_args()
+    session = os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    if a.verb == "post":
+        if not a.text:
+            p.error("post needs the text")
+        e = okos_board.post(session, a.name, a.kind, a.text)
+        print(f"posted {e['at']} [{e['name'] or session[:8] or 'unnamed'}] {e['kind']}")
+        return 0
+    es = okos_board.entries()
+    if a.verb == "who":
+        last = {}
+        for e in es:
+            last[e.get("name") or e.get("session", "")[:8]] = e
+        es = list(last.values())
+    for e in es[-a.last:]:
+        print(f"{e.get('at','')} [{e.get('name') or e.get('session','')[:8]}] {e.get('kind','note')}: {e.get('text','')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
